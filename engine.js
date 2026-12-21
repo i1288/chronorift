@@ -726,6 +726,72 @@
     return best;
   }
 
+  // ---------- Custom: a turn search the player tunes ----------
+  // `depth` counts whole turns: 1 judges each plan right after the bot's own turn, 2 also checks the
+  // opponent's replies, 3 plans the bot's answer to those, and so on. Once the time limit passes,
+  // the search stops going deeper and judges positions as they stand.
+
+  const CUSTOM_DEFAULTS = { depth: 3, width: 12, replies: 3, followups: 1, timeMs: 8000, sharp: true, noise: 0 };
+
+  function customSettings(o) {
+    const c = { ...CUSTOM_DEFAULTS, ...(o || {}) };
+    const clamp = (v, lo, hi, d) => (Number.isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d);
+    return {
+      depth: Math.round(clamp(c.depth, 1, 6, 3)),
+      width: Math.round(clamp(c.width, 1, 30, 12)),
+      replies: Math.round(clamp(c.replies, 1, 8, 3)),
+      followups: Math.round(clamp(c.followups, 1, 4, 1)),
+      timeMs: clamp(c.timeMs, 500, 60000, 8000),
+      sharp: !!c.sharp,
+      noise: clamp(c.noise, 0, 3, 0),
+    };
+  }
+
+  // How good a position is for `me`. If `me` is about to move, what it can take counts for it;
+  // otherwise what the opponent can take counts against it.
+  function leafValue(s, me, sharp) {
+    if (s.winner) return s.winner === me ? 1e6 : s.winner === 'draw' ? 0 : -1e6;
+    const v = materialEval(s, me);
+    if (s.turn.color === me) {
+      const gain = sharp ? threatSum(s, me) : bestCapture(s, me);
+      return gain === Infinity ? 5e4 : v + 0.35 * gain;
+    }
+    const foe = other(me);
+    const risk = sharp ? threatSum(s, foe) : bestCapture(s, foe);
+    return risk === Infinity ? v - 5e4 : v - 0.8 * risk;
+  }
+
+  function customValue(s, me, depth, o, X) {
+    if (s.winner || depth <= 0 || clock() > X.deadline) return leafValue(s, me, o.sharp);
+    const mine = s.turn.color === me;
+    let best = mine ? -Infinity : Infinity;
+    for (const t of candidateTurns(s, mine ? o.followups : o.replies, 0, X.ev, X.deadline, X.hardStop)) {
+      const c = playTurn(s, t);
+      const v = c.winner ? (c.winner === me ? 1e6 : c.winner === 'draw' ? 0 : -1e6) : customValue(c, me, depth - 1, o, X);
+      if (mine ? v > best : v < best) best = v;
+      if (mine ? best >= 1e6 : best <= -1e6) break;
+    }
+    return best;
+  }
+
+  function customTurn(s, settings, rng) {
+    const o = customSettings(settings);
+    const me = s.turn.color;
+    const start = clock();
+    const X = { deadline: start + o.timeMs, hardStop: start + o.timeMs * 1.5, ev: o.sharp ? evaluateSharp : evaluate };
+    const cands = candidateTurns(s, o.width, 0, X.ev, start + o.timeMs * 0.35, X.hardStop);
+    if (cands.length === 1) return cands[0];
+    let best = cands[0], bestScore = -Infinity;
+    for (const t of cands) {
+      if (bestScore > -Infinity && clock() > X.deadline) break;
+      const c = playTurn(s, t);
+      const v = c.winner ? (c.winner === me ? 1e7 : c.winner === 'draw' ? 0 : -1e7) : customValue(c, me, o.depth - 1, o, X);
+      const sc = v + rng() * o.noise;
+      if (sc > bestScore) { bestScore = sc; best = t; }
+    }
+    return best;
+  }
+
   // Difficulty levels. Easy and Normal play greedily; Hard and Expert search each turn;
   // Master searches against the opponent's best replies.
   const LEVELS = {
@@ -736,8 +802,10 @@
     master: { master: true, sharp: true, rootWidth: 12, replies: 3, timeMs: 8000 },
   };
 
+  // `level` is a level name, or an object of custom search settings.
   function chooseTurn(s, level, rng) {
     rng = rng || Math.random;
+    if (level && typeof level === 'object') return customTurn(s, level, rng);
     const L = LEVELS[level] || LEVELS.normal;
     if (L.master) return masterTurn(s, L, rng);
     return L.search ? searchTurn(s, L, rng) : botMoves(s, rng, L.noise, L.blunder, L.shallow);
@@ -748,6 +816,6 @@
     colorAt, other, turnOf, lastH, tip,
     newGame, clone, timelineIds, board, isTip, present, pending, canMoveOn,
     genMoves, previewMoves, movesForTimeline, hasAnyMove, applyMove, canSubmit, submitTurn,
-    kingThreats, presentFor, score, evaluate, botMoves, chooseTurn, LEVELS, BOT,
+    kingThreats, presentFor, score, evaluate, botMoves, chooseTurn, LEVELS, BOT, CUSTOM_DEFAULTS, customSettings,
   };
 });

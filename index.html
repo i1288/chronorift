@@ -180,6 +180,14 @@
     border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
   }
   .choice[aria-disabled="true"] { opacity: 0.55; }
+  .custom { display: grid; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .custom-row { display: grid; grid-template-columns: 10em minmax(0, 1fr) 4.5em; align-items: center; gap: 10px; font-size: 13px; }
+  .custom-row output { font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .custom input[type="range"] { width: 100%; min-width: 0; accent-color: var(--brass); }
+  .custom-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+  .custom-check input { accent-color: var(--brass); }
+  .custom-help { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  @media (max-width: 420px) { .custom-row { grid-template-columns: 1fr 4em; } .custom-row input { grid-column: 1 / -1; grid-row: 2; } }
   .level-note { margin: 0; color: var(--muted); font-size: 13px; min-height: 1.5em; }
   .choice strong { font-size: 15px; }
   .choice span { color: var(--muted); font-size: 13px; }
@@ -276,8 +284,20 @@
             <button class="btn" data-level="hard" aria-pressed="false">Hard</button>
             <button class="btn" data-level="expert" aria-pressed="false">Expert</button>
             <button class="btn" data-level="master" aria-pressed="false">Master</button>
+            <button class="btn" data-level="custom" aria-pressed="false">Custom</button>
           </div>
           <p class="level-note" id="levelNote"></p>
+          <div class="custom" id="customPanel" hidden>
+            <div class="custom-row"><label for="cDepth">Look-ahead</label><input type="range" id="cDepth" min="1" max="6" step="1"><output id="cDepthOut" for="cDepth"></output></div>
+            <div class="custom-row"><label for="cWidth">Plans per turn</label><input type="range" id="cWidth" min="1" max="24" step="1"><output id="cWidthOut" for="cWidth"></output></div>
+            <div class="custom-row"><label for="cReplies">Your replies checked</label><input type="range" id="cReplies" min="1" max="6" step="1"><output id="cRepliesOut" for="cReplies"></output></div>
+            <div class="custom-row"><label for="cFollow">Its own answers</label><input type="range" id="cFollow" min="1" max="4" step="1"><output id="cFollowOut" for="cFollow"></output></div>
+            <div class="custom-row"><label for="cTime">Time limit</label><input type="range" id="cTime" min="1" max="30" step="1"><output id="cTimeOut" for="cTime"></output></div>
+            <div class="custom-row"><label for="cNoise">Variety</label><input type="range" id="cNoise" min="0" max="2" step="0.1"><output id="cNoiseOut" for="cNoise"></output></div>
+            <label class="custom-check"><input type="checkbox" id="cSharp"> Count the threat on every board (sharper, a little slower)</label>
+            <p class="custom-help" id="customHelp"></p>
+            <div class="row"><button class="btn" id="customReset">Reset to defaults</button></div>
+          </div>
         </div>
         <div class="choices">
           <button class="choice" data-mode="bot-w"><strong>Play White against Rift Bot</strong><span>You move first.</span></button>
@@ -468,7 +488,7 @@
   const isBot = c => mode === 'watch' || botColor() === c;
   const humanTurn = () => mode && !state.winner
     && (mode === 'online' ? state.turn.color === net.me && net.connected : !isBot(state.turn.color));
-  const LEVEL_NAME = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert', master: 'Master' };
+  const LEVEL_NAME = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert', master: 'Master', custom: 'Custom' };
   const LEVEL_NOTE = {
     easy: 'Plays loosely and sometimes makes a random move. Good for learning the rules.',
     normal: 'Plays the best-looking move on each board, thinking one move ahead.',
@@ -477,6 +497,27 @@
     master: 'For each of its plans it finds your three strongest replies and its own answer to each, counting every threat on every board. Thinks for up to about eight seconds.',
   };
   let level = 'normal';
+
+  // Custom bot: settings the player tunes on the start menu, passed to the engine's custom search.
+  let custom = { ...R.CUSTOM_DEFAULTS };
+  try { const c = JSON.parse(localStorage.getItem('chronorift-custom') || 'null'); if (c) custom = R.customSettings(c); } catch (e) { /* storage blocked */ }
+  const plural = (n, word, many) => `${n} ${n === 1 ? word : many || word + 's'}`;
+  const CUSTOM_FIELDS = [
+    ['cDepth', 'depth', v => plural(v, 'turn')],
+    ['cWidth', 'width', v => String(v)],
+    ['cReplies', 'replies', v => String(v)],
+    ['cFollow', 'followups', v => String(v)],
+    ['cTime', 'timeMs', v => `${v / 1000} s`],
+    ['cNoise', 'noise', v => v.toFixed(1)],
+  ];
+  const DEPTH_HELP = [
+    '',
+    'Look-ahead 1: judges each of its plans right after its own turn, without checking your replies.',
+    'Look-ahead 2: also checks your strongest replies to each plan.',
+    'Look-ahead 3: also plans its own answer to each of your replies. Master works like this.',
+  ];
+  const depthHelp = d => DEPTH_HELP[d] || `Look-ahead ${d}: keeps alternating your replies and its answers for ${d} turns. Deep searches grow fast and often stop at the time limit, judging what they have so far.`;
+  const customSummary = () => `Looks ${plural(custom.depth, 'turn')} ahead, compares ${plural(custom.width, 'plan')}, checks ${plural(custom.replies, 'reply', 'replies')} to each, and thinks for up to ${custom.timeMs / 1000} s.`;
   try { const v = localStorage.getItem('chronorift-level'); if (LEVEL_NAME[v]) level = v; } catch (e) { /* storage blocked */ }
   const botName = c => (mode === 'watch' ? `${SIDE[c]} bot` : `Rift Bot (${LEVEL_NAME[level]})`);
   const canEdit = () => humanTurn() && !busy;
@@ -1281,8 +1322,25 @@
     level = lv;
     try { localStorage.setItem('chronorift-level', lv); } catch (e) { /* storage blocked */ }
     document.querySelectorAll('[data-level]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.level === lv)));
-    $('levelNote').textContent = LEVEL_NOTE[lv];
+    $('levelNote').textContent = lv === 'custom' ? customSummary() : LEVEL_NOTE[lv];
+    $('customPanel').hidden = lv !== 'custom';
     renderHud();
+  }
+
+  function syncCustom() {
+    for (const [id, key, fmt] of CUSTOM_FIELDS) {
+      $(id).value = key === 'timeMs' ? custom[key] / 1000 : custom[key];
+      $(id + 'Out').textContent = fmt(custom[key]);
+    }
+    $('cSharp').checked = custom.sharp;
+    $('customHelp').textContent = depthHelp(custom.depth);
+    if (level === 'custom') $('levelNote').textContent = customSummary();
+  }
+
+  function saveCustom() {
+    custom = R.customSettings(custom);
+    try { localStorage.setItem('chronorift-custom', JSON.stringify(custom)); } catch (e) { /* storage blocked */ }
+    syncCustom();
   }
 
   function runBot() {
@@ -1290,7 +1348,7 @@
     renderHud(); updateHint();
     later(async () => {
       const g = gen, asked = state;
-      const moves = await askBot(asked, level);
+      const moves = await askBot(asked, level === 'custom' ? custom : level);
       if (g !== gen || state !== asked) return;
       let i = 0;
       const step = () => {
@@ -1709,6 +1767,11 @@
   $('presentBtn').onclick = () => focusPresent(false);
   $('pauseBtn').onclick = () => setPaused(!paused);
   document.querySelectorAll('[data-level]').forEach(b => { b.onclick = () => setLevel(b.dataset.level); });
+  for (const [id, key] of CUSTOM_FIELDS) {
+    $(id).addEventListener('input', () => { custom[key] = key === 'timeMs' ? +$(id).value * 1000 : +$(id).value; saveCustom(); });
+  }
+  $('cSharp').addEventListener('change', () => { custom.sharp = $('cSharp').checked; saveCustom(); });
+  $('customReset').onclick = () => { custom = { ...R.CUSTOM_DEFAULTS }; saveCustom(); };
   document.querySelectorAll('[data-speed]').forEach(b => {
     b.onclick = () => {
       speed = b.dataset.speed;
@@ -1795,6 +1858,7 @@
   function start(data) {
     resize();
     syncViewButtons();
+    syncCustom();
     setLevel(level);
     const joinId = new URLSearchParams(location.search).get('join');
     if (joinId && onlineCapable()) {

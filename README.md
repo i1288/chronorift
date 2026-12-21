@@ -24,7 +24,7 @@ Then visit <http://localhost:8000>. Opening the file directly (`file://`) works 
 
 ## Features
 
-- Play against Rift Bot on five levels (Easy, Normal, Hard, Expert, Master), two players on one screen, or watch the bot play itself with a running commentary.
+- Play against Rift Bot on five levels (Easy, Normal, Hard, Expert, Master) or a Custom level where you set its look-ahead (1–6 turns), how many plans and replies it weighs, and its time limit; two players on one screen, or watch the bot play itself with a running commentary.
 - Play a friend online: create a link, send it, and the game starts when they open it. The browsers connect directly over WebRTC, using the free [PeerJS](https://peerjs.com) server only to find each other. Your opponent sees your moves as you make them, the player who joined can reload and rejoin with the same link as long as the host keeps the game open, and the end-of-game screen offers a rematch with sides swapped. Some strict networks block direct connections.
 - Grid, Vertical and 3D stacked views of the multiverse; in 3D you can hide the opponent's past boards. Boards turn so your color is at the bottom.
 - Tap any piece, including your opponent's or one in the past, to preview where it can move.
