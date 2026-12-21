@@ -173,6 +173,13 @@
   .level-label { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 0 8px 0 6px; }
   .level .btn { border: 0; padding: 6px 12px; font-size: 14px; color: var(--muted); }
   .level .btn[aria-pressed="true"] { background: var(--brass); color: #1b1404; }
+  .stack { display: grid; gap: 14px; }
+  .linkbox { display: flex; gap: 8px; }
+  .linkbox input {
+    flex: 1; min-width: 0; font: 13px var(--mono); color: var(--ink); background: var(--void);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  }
+  .choice[aria-disabled="true"] { opacity: 0.55; }
   .level-note { margin: 0; color: var(--muted); font-size: 13px; min-height: 1.5em; }
   .choice strong { font-size: 15px; }
   .choice span { color: var(--muted); font-size: 13px; }
@@ -274,6 +281,7 @@
           <button class="choice" data-mode="bot-w"><strong>Play White against Rift Bot</strong><span>You move first.</span></button>
           <button class="choice" data-mode="bot-b"><strong>Play Black against Rift Bot</strong><span>You start with the extra rift charge.</span></button>
           <button class="choice" data-mode="local"><strong>Two players, one screen</strong><span>Pass the device between turns.</span></button>
+          <button class="choice" id="onlineChoice"><strong>Play online with a link</strong><span>Send a link to a friend and play from two devices.</span></button>
           <button class="choice" data-mode="watch"><strong>Watch Rift Bot play itself</strong><span>Both sides are played by the bot, with a running commentary explaining each move.</span></button>
         </div>
         <div class="row"><button class="link" data-open="rules">How to play</button></div>
@@ -295,6 +303,33 @@
         <p class="why">Why it stays fair: Black's extra charge offsets White's first move. Paradox Echo makes every fork a trade, so nobody can flood the board with timelines. Losing pieces refills your charges, so the side that's behind always has a way to strike back through time.</p>
         <p class="why">Controls: tap a piece, then a highlighted square on any board. Tap any other piece, the opponent's or one in the past, to preview where it could go. Moves you haven't sent yet sit on dashed draft boards; tap ↺ on one to take back just that move. Switch between Grid, Vertical and 3D views at the top left; in 3D you can hide the opponent's past boards to see how your own pieces line up through time. Drag to pan, scroll or pinch to zoom. <kbd>Enter</kbd> ends the turn, <kbd>Backspace</kbd> takes back your last move, <kbd>Space</kbd> jumps to the present, <kbd>V</kbd> changes the view, <kbd>H</kbd> hides the opponent's boards in 3D.</p>
         <div class="row"><button class="btn primary" data-close="rulesVeil">Got it</button></div>
+      </div>
+    </div>
+
+    <div class="veil" id="onlineVeil" hidden>
+      <div class="card">
+        <h2>Play online</h2>
+        <div id="onlineSetup" class="stack">
+          <p>Pick your side, then send the link to your opponent. The game starts as soon as they open it.</p>
+          <div class="level" role="group" aria-label="Your side">
+            <span class="level-label">You play</span>
+            <button class="btn" data-side="w" aria-pressed="true">White</button>
+            <button class="btn" data-side="b" aria-pressed="false">Black</button>
+            <button class="btn" data-side="random" aria-pressed="false">Random</button>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="hostBtn">Create link</button>
+            <button class="btn" id="onlineCancel">Cancel</button>
+          </div>
+        </div>
+        <div id="onlineWait" class="stack" hidden>
+          <p id="onlineStatus">Setting up…</p>
+          <div class="linkbox" id="linkBox" hidden>
+            <input id="linkInput" readonly aria-label="Game link">
+            <button class="btn" id="copyBtn">Copy</button>
+          </div>
+          <div class="row"><button class="btn" id="onlineStop">Cancel</button></div>
+        </div>
       </div>
     </div>
 
@@ -340,7 +375,7 @@
   // where its own side is to move, so what's left shows how your pieces relate across time.
   let hideOpp = false;
   try { hideOpp = localStorage.getItem('chronorift-hide-opp') === '1'; } catch (e) { /* storage blocked */ }
-  const perspective = () => (botColor() ? R.other(botColor()) : state.turn.color);
+  const perspective = () => (mode === 'online' && net.me ? net.me : botColor() ? R.other(botColor()) : state.turn.color);
   const hiding = () => hideOpp && !!view().depth;
   // With the opponent's boards hidden, your boards close up into consecutive layers; an opponent board
   // still shown at a timeline's tip takes the next layer up, where nothing else in that timeline sits.
@@ -408,8 +443,11 @@
   let camTouched = false;
 
   const botColor = () => (mode === 'bot-w' ? 'b' : mode === 'bot-b' ? 'w' : null);
+  // Online play: which side this browser plays and the live connection to the other one.
+  const net = { peer: null, conn: null, host: false, me: null, connected: false, rematchAt: 0 };
   const isBot = c => mode === 'watch' || botColor() === c;
-  const humanTurn = () => mode && !state.winner && !isBot(state.turn.color);
+  const humanTurn = () => mode && !state.winner
+    && (mode === 'online' ? state.turn.color === net.me && net.connected : !isBot(state.turn.color));
   const LEVEL_NAME = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert' };
   const LEVEL_NOTE = {
     easy: 'Plays loosely and sometimes makes a random move. Good for learning the rules.',
@@ -905,13 +943,16 @@
       $('turnText').textContent = `${who} to move · turn ${R.turnOf(state.turn.present)}`;
       let todoText;
       if (isBot(c)) todoText = paused ? 'Paused' : 'Thinking through the timelines…';
+      else if (mode === 'online' && c !== net.me) todoText = net.connected ? 'Waiting for your opponent…' : 'Opponent disconnected';
       else if (todo.length) todoText = `${todo.length} board${todo.length > 1 ? 's' : ''} need${todo.length > 1 ? '' : 's'} a move`;
       else todoText = optional.length ? 'Ready. Optional boards are outlined.' : 'Ready to end your turn';
       $('todoText').textContent = `${todoText} · ${nTl} timeline${nTl > 1 ? 's' : ''}`;
     }
 
-    $('nameW').textContent = isBot('w') && mode ? botName('w') : mode && botColor() ? 'You' : 'White';
-    $('nameB').textContent = isBot('b') && mode ? botName('b') : mode && botColor() ? 'You' : 'Black';
+    const name = side => mode === 'online' ? (side === net.me ? 'You' : 'Opponent')
+      : isBot(side) && mode ? botName(side) : mode && botColor() ? 'You' : SIDE[side];
+    $('nameW').textContent = name('w');
+    $('nameB').textContent = name('b');
     $('scoreW').textContent = sc.w + ' pts';
     $('scoreB').textContent = sc.b + ' pts';
     $('pw').classList.toggle('active', !state.winner && c === 'w');
@@ -970,6 +1011,14 @@
     }
     if (state.winner) { el.innerHTML = 'Game over. Tap any piece to see where it could go.'; return; }
     if (!humanTurn()) {
+      if (mode === 'online') {
+        el.innerHTML = !net.connected
+          ? '<span class="danger">Your opponent is disconnected.</span> They can reopen the link to rejoin.'
+          : state.turn.color !== net.me
+            ? 'Your opponent is moving. Their draft moves appear as they make them.'
+            : 'Reconnecting…';
+        return;
+      }
       el.innerHTML = mode === 'watch'
         ? 'Watching the bots. Tap any piece to preview its moves; drag to look around, <b>Now</b> to follow again.'
         : 'Rift Bot is moving… Tap any piece to preview its moves.';
@@ -1020,7 +1069,21 @@
     selected = null;
     announce(state.events);
     onStateChange();
+    sendDrafts();
     if (state.winner) gameOver();
+  }
+
+  // Replay recorded moves on top of `base`, regenerating each one so only legal moves get through.
+  // Moves that no longer fit (because one they depended on is gone) are dropped and counted.
+  function replay(base, recs) {
+    let s = base, dropped = 0;
+    for (const rec of recs) {
+      const t = s.timelines[rec.from.l];
+      const ok = t && R.lastH(t) === rec.from.h && R.canMoveOn(s, rec.from.l) && R.tip(t)[rec.from.sq] === rec.piece;
+      const m = ok && R.genMoves(s, rec.from.l, rec.from.sq).find(g => g.to.l === rec.to.l && g.to.h === rec.to.h && g.to.sq === rec.to.sq);
+      if (m) s = R.applyMove(s, m); else dropped++;
+    }
+    return { s, dropped };
   }
 
   // Take back one move from this turn: replay the others from the start of the turn.
@@ -1028,13 +1091,7 @@
   function undoMove(i) {
     if (!turnStart || !canEdit() || !state.thisTurn[i]) return;
     const gone = state.thisTurn[i];
-    let s = turnStart, dropped = 0;
-    for (const rec of state.thisTurn.filter((_, j) => j !== i)) {
-      const t = s.timelines[rec.from.l];
-      const ok = t && R.lastH(t) === rec.from.h && R.canMoveOn(s, rec.from.l) && R.tip(t)[rec.from.sq] === rec.piece;
-      const m = ok && R.genMoves(s, rec.from.l, rec.from.sq).find(g => g.to.l === rec.to.l && g.to.h === rec.to.h && g.to.sq === rec.to.sq);
-      if (m) s = R.applyMove(s, m); else dropped++;
-    }
+    const { s, dropped } = replay(turnStart, state.thisTurn.filter((_, j) => j !== i));
     state = s;
     selected = null;
     hover = null;
@@ -1042,11 +1099,13 @@
     if (dropped) msg += ` ${dropped} later move${dropped > 1 ? 's' : ''} depended on it and ${dropped > 1 ? 'were' : 'was'} taken back too.`;
     toast(msg, gone.color);
     onStateChange();
+    sendDrafts();
   }
 
   function endTurn() {
     if (!canEdit() || !R.canSubmit(state)) return;
     if (threats.length && !confirmHang) { confirmHang = true; renderHud(); return; }
+    if (mode === 'online') send({ type: 'turn', moves: compact(state.thisTurn) });
     state = R.submitTurn(state);
     selected = null;
     announce(state.events);
@@ -1061,6 +1120,7 @@
     if (mode === 'watch') narrateTurn();
     if (isBot(state.turn.color)) runBot();
     else if (mode === 'local') toast(`${SIDE[state.turn.color]} to move`, state.turn.color);
+    else if (mode === 'online' && state.turn.color === net.me && state.turnCount > 0) toast('Your turn', net.me);
   }
 
   // Bot pacing. Watch mode can be paused or sped up; a new game cancels any bot turn in flight.
@@ -1222,6 +1282,7 @@
       title = `${SIDE[s.winner]} wins`;
       text = `${PIECE[m.piece[1]]} takes the king on ${lName(m.to.l)}, turn ${R.turnOf(m.to.h)}, square ${sqName(m.to.sq)}.`;
       if (botColor()) title = s.winner === botColor() ? 'Rift Bot wins' : 'You win';
+      if (mode === 'online') title = s.winner === net.me ? 'You win' : 'Your opponent wins';
       if (mode === 'watch') comAdd(`<b>${SIDE[s.winner]} wins.</b> ${text}`, s.winner);
     } else {
       const sc = R.score(s);
@@ -1232,11 +1293,13 @@
     text += ` The game spread over ${nTl} timeline${nTl > 1 ? 's' : ''}.`;
     $('overTitle').textContent = title;
     $('overText').textContent = text;
+    $('againBtn').textContent = mode === 'online' ? 'Rematch' : 'New game';
     renderHud(); updateHint();
     setTimeout(() => { $('overVeil').hidden = false; }, 900);
   }
 
   function newGame(m) {
+    if (m !== 'online') closeNet();
     mode = m;
     state = R.newGame();
     selected = null;
@@ -1250,6 +1313,166 @@
     $('overVeil').hidden = true;
     centerOnStart();
     afterTurn();
+  }
+
+  // ---------- online play ----------
+  // The two browsers talk directly over WebRTC; PeerJS's free public server only introduces them.
+  // Moves travel as small records and each side replays them through the engine, so both stay in step.
+  const PEERJS = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+  const PAGES_URL = 'https://i1288.github.io/chronorift/';
+  let hostSide = 'w';
+  const onlineCapable = () => !window.claude && !/claude/.test(location.hostname) && typeof RTCPeerConnection !== 'undefined';
+  const compact = recs => recs.map(r => ({ from: r.from, to: r.to, piece: r.piece }));
+  const send = msg => { if (net.conn && net.conn.open) net.conn.send(msg); };
+  const sendDrafts = () => { if (mode === 'online') send({ type: 'draft', moves: compact(state.thisTurn) }); };
+
+  let peerLib = null;
+  function loadPeer() {
+    if (window.Peer) return Promise.resolve();
+    return peerLib || (peerLib = new Promise((res, rej) => {
+      const el = document.createElement('script');
+      el.src = PEERJS;
+      el.onload = res;
+      el.onerror = () => { peerLib = null; rej(new Error('load')); };
+      document.head.appendChild(el);
+    }));
+  }
+
+  function onlineStatus(text, showLink) {
+    $('onlineSetup').hidden = true;
+    $('onlineWait').hidden = false;
+    $('onlineStatus').textContent = text;
+    $('linkBox').hidden = !showLink;
+    $('onlineVeil').hidden = false;
+  }
+
+  function closeNet() {
+    if (net.peer) { try { net.peer.destroy(); } catch (e) { /* already closed */ } }
+    Object.assign(net, { peer: null, conn: null, host: false, me: null, connected: false });
+  }
+
+  function openOnline() {
+    $('startVeil').hidden = true;
+    $('onlineVeil').hidden = false;
+    if (!onlineCapable()) {
+      onlineStatus(`Online play needs a direct browser-to-browser connection, which this page can't make here. Open ${PAGES_URL} to play online.`, false);
+      return;
+    }
+    $('onlineSetup').hidden = false;
+    $('onlineWait').hidden = true;
+  }
+
+  function attach(conn) {
+    net.conn = conn;
+    conn.on('open', () => { net.connected = true; onStateChange(); });
+    conn.on('data', onNet);
+    const lost = () => {
+      if (net.conn !== conn || !net.connected) return;
+      net.connected = false;
+      onStateChange();
+      if (mode === 'online' && !state.winner) toast(net.host ? 'Your opponent disconnected. They can reopen the link to rejoin.' : 'Lost the connection. Reopen the link to rejoin.');
+    };
+    conn.on('close', lost);
+    conn.on('error', lost);
+  }
+
+  async function hostGame() {
+    onlineStatus('Setting up…', false);
+    try { await loadPeer(); } catch (e) { return onlineStatus("Couldn't load the connection library. Check your internet connection and try again.", false); }
+    closeNet();
+    net.host = true;
+    net.me = hostSide === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : hostSide;
+    const id = 'chronorift-' + Math.random().toString(36).slice(2, 12);
+    const peer = net.peer = new window.Peer(id);
+    peer.on('open', () => {
+      $('linkInput').value = `${location.origin}${location.pathname}?join=${id}`;
+      onlineStatus(`You play ${SIDE[net.me]}. Send this link to your opponent; the game starts when they open it.`, true);
+    });
+    peer.on('connection', conn => {
+      if (net.conn && net.conn.open) {
+        conn.on('open', () => { conn.send({ type: 'full' }); setTimeout(() => conn.close(), 500); });
+        return;
+      }
+      attach(conn);
+      conn.on('open', () => {
+        if (mode !== 'online') startOnline(R.newGame());
+        // A returning opponent gets the position from the start of this turn plus the moves made since.
+        conn.send({ type: 'hello', color: R.other(net.me), state: turnStart, drafts: compact(state.thisTurn) });
+      });
+    });
+    peer.on('error', e => {
+      const msg = `Connection problem (${e.type}). Try creating a new link.`;
+      if (mode === 'online') toast(msg); else onlineStatus(msg, false);
+    });
+  }
+
+  async function joinGame(hostId) {
+    onlineStatus('Joining the game…', false);
+    try { await loadPeer(); } catch (e) { return onlineStatus("Couldn't load the connection library. Check your internet connection and reload the link.", false); }
+    closeNet();
+    const peer = net.peer = new window.Peer();
+    peer.on('open', () => attach(peer.connect(hostId, { reliable: true })));
+    peer.on('error', e => {
+      const msg = e.type === 'peer-unavailable'
+        ? "That game link isn't active. Your opponent may have closed the game; ask them for a new link."
+        : `Couldn't connect (${e.type}). Some networks block direct connections; try another network or reload the link.`;
+      if (mode === 'online') toast(msg); else onlineStatus(msg, false);
+    });
+  }
+
+  function startOnline(base, drafts) {
+    mode = 'online';
+    gen++;
+    parked = null;
+    busy = false;
+    selected = null;
+    ['startVeil', 'onlineVeil', 'overVeil'].forEach(id => { $(id).hidden = true; });
+    $('commentary').hidden = true;
+    state = base;
+    turnStart = base;
+    if (drafts && drafts.length) state = replay(base, drafts).s;
+    centerOnStart();
+    onStateChange();
+    focusPresent(false);
+    toast(`Connected. You play ${SIDE[net.me]}.`, net.me);
+  }
+
+  // Apply the other player's moves from the start of this turn; `submit` ends their turn.
+  function applyRemote(moves, submit) {
+    if (mode !== 'online' || !turnStart) return;
+    const { s, dropped } = replay(turnStart, moves);
+    if (dropped) return send({ type: 'need-sync' });
+    const was = state.thisTurn.length;
+    state = s;
+    if (selected && !selected.preview) selected = null;
+    if (state.thisTurn.length > was) announce(state.events);
+    if (submit && !state.winner) {
+      state = R.submitTurn(state);
+      announce(state.events);
+      return afterTurn();
+    }
+    onStateChange();
+    if (state.winner) gameOver();
+  }
+
+  function startRematch() {
+    net.me = R.other(net.me);
+    net.rematchAt = Date.now();
+    startOnline(R.newGame());
+  }
+
+  function onNet(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'hello') { net.me = msg.color; startOnline(msg.state, msg.drafts); }
+    else if (msg.type === 'full') onlineStatus('That game already has two players.', false);
+    else if (msg.type === 'draft' && state.turn.color !== net.me) applyRemote(msg.moves, false);
+    else if (msg.type === 'turn' && state.turn.color !== net.me) applyRemote(msg.moves, true);
+    else if (msg.type === 'need-sync') send({ type: 'sync', state, turnStart });
+    else if (msg.type === 'sync') { state = msg.state; turnStart = msg.turnStart; selected = null; onStateChange(); }
+    else if (msg.type === 'rematch') {
+      // If both players asked at once, each has already swapped sides; don't swap twice.
+      if (Date.now() - net.rematchAt > 5000) startRematch();
+    }
   }
 
   // ---------- input ----------
@@ -1381,7 +1604,29 @@
   $('submitBtn').onclick = endTurn;
   $('undoBtn').onclick = () => undoMove(state.thisTurn.length - 1);
   $('menuBtn').onclick = () => { $('startVeil').hidden = false; };
-  $('againBtn').onclick = () => { $('overVeil').hidden = true; $('startVeil').hidden = false; };
+  $('againBtn').onclick = () => {
+    if (mode === 'online' && net.connected) { startRematch(); send({ type: 'rematch' }); return; }
+    $('overVeil').hidden = true; $('startVeil').hidden = false;
+  };
+  $('onlineChoice').onclick = openOnline;
+  $('onlineChoice').setAttribute('aria-disabled', String(!onlineCapable()));
+  $('hostBtn').onclick = hostGame;
+  const backToMenu = () => { closeNet(); $('onlineVeil').hidden = true; if (mode !== 'online') $('startVeil').hidden = false; };
+  $('onlineCancel').onclick = backToMenu;
+  $('onlineStop').onclick = backToMenu;
+  document.querySelectorAll('[data-side]').forEach(b => {
+    b.onclick = () => {
+      hostSide = b.dataset.side;
+      document.querySelectorAll('[data-side]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    };
+  });
+  $('copyBtn').onclick = () => {
+    const done = () => { $('copyBtn').textContent = 'Copied'; setTimeout(() => { $('copyBtn').textContent = 'Copy'; }, 1500); };
+    navigator.clipboard.writeText($('linkInput').value).then(done, () => { $('linkInput').select(); });
+  };
+  window.addEventListener('beforeunload', e => {
+    if (mode === 'online' && net.connected && !state.winner) { e.preventDefault(); e.returnValue = ''; }
+  });
   document.querySelectorAll('[data-view]').forEach(b => { b.onclick = () => setView(b.dataset.view); });
   $('hideOppBtn').onclick = () => setHideOpp(!hideOpp);
   document.querySelectorAll('[data-mode]').forEach(b => { b.onclick = () => newGame(b.dataset.mode); });
@@ -1418,7 +1663,13 @@
     resize();
     syncViewButtons();
     setLevel(level);
-    if (data && data.state && data.mode) {
+    const joinId = new URLSearchParams(location.search).get('join');
+    if (joinId && onlineCapable()) {
+      centerOnStart();
+      onStateChange();
+      $('startVeil').hidden = true;
+      joinGame(joinId);
+    } else if (data && data.state && data.mode && data.mode !== 'online') {
       mode = data.mode;
       state = data.state;
       turnStart = data.turnStart || (state.thisTurn.length ? null : state);

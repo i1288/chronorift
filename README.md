@@ -2,7 +2,9 @@
 
 Chess across a branching multiverse. Pieces move through files, ranks, turns and timelines. Reach into the past to fork a new timeline, but every timeline you open hands your opponent a fresh king to hunt.
 
-It runs in the browser with no build step and no dependencies: open `index.html` through any static file server.
+**Play it at <https://i1288.github.io/chronorift/>**
+
+It runs in the browser with no build step and no dependencies. To run it yourself, serve the folder with any static file server:
 
 ```bash
 python3 -m http.server 8000
@@ -23,6 +25,7 @@ Then visit <http://localhost:8000>. Opening the file directly (`file://`) works 
 ## Features
 
 - Play against Rift Bot on four levels (Easy, Normal, Hard, Expert), two players on one screen, or watch the bot play itself with a running commentary.
+- Play a friend online: create a link, send it, and the game starts when they open it. The browsers connect directly over WebRTC, using the free [PeerJS](https://peerjs.com) server only to find each other. Your opponent sees your moves as you make them, the player who joined can reload and rejoin with the same link as long as the host keeps the game open, and the end-of-game screen offers a rematch with sides swapped. Some strict networks block direct connections.
 - Grid, Vertical and 3D stacked views of the multiverse; in 3D you can hide the opponent's past boards.
 - Tap any piece, including your opponent's or one in the past, to preview where it can move.
 - Moves you haven't sent yet show as dashed draft boards, and any one of them can be taken back.
