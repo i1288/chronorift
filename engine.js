@@ -472,6 +472,36 @@
     return best;
   }
 
+  // Like bestCapture, but adds up the best capture on every board `attacker` moves on, since it
+  // gets a move on each of them in a single turn. Infinity means a king is takeable in the present.
+  function threatSum(s, attacker) {
+    const victim = other(attacker);
+    const now = presentFor(s, attacker);
+    let total = 0;
+    for (const l of timelineIds(s)) {
+      if (colorAt(lastH(s.timelines[l])) !== attacker) continue;
+      let best = 0;
+      for (const m of movesForTimeline(s, l, { capturesOnly: true })) {
+        if (!m.captured) continue;
+        if (m.captured[1] === 'K' && m.to.h === now) return Infinity;
+        let gain = m.captured[1] === 'K' ? HELD_WIN : VALUE[m.captured[1]];
+        if (m.branch) gain *= 0.5;
+        else if (defendedSpatially(board(s, m.to.l, m.to.h), m.to.sq, victim)) gain = Math.max(0, gain - VALUE[m.piece[1]] - 0.2);
+        best = Math.max(best, gain);
+      }
+      total += best;
+    }
+    return total;
+  }
+
+  // Master's evaluation: every board's worst threat counts, not just the single worst one.
+  function evaluateSharp(s, me) {
+    if (s.winner === me) return 1e6;
+    if (s.winner && s.winner !== 'draw') return -1e6;
+    const t = threatSum(s, other(me));
+    return t === Infinity ? materialEval(s, me) - 5e5 : materialEval(s, me) - 0.8 * t;
+  }
+
   function evaluate(s, me) {
     if (s.winner === me) return 1e6;
     if (s.winner && s.winner !== 'draw') return -1e6;
@@ -487,7 +517,20 @@
   // then take any clearly good moves on optional boards.
   // Easy plays `shallow`: it counts material but never looks at what the opponent can take back,
   // and with chance `blunder` it plays a random move instead.
-  function botMoves(s, rng, noise, blunder, shallow) {
+  // With `prune`, moves are first sorted by a cheap material check and only the best `prune` per
+  // step get the full threat-aware score; Master's search uses this to look at more turns.
+  function rankMoves(cur, moves, me, prune, full) {
+    if (!prune || moves.length <= prune) return moves.map(m => { const next = applyMove(cur, m); return { m, next, v: full(next) }; });
+    const cheap = moves.map(m => { const next = applyMove(cur, m); return { m, next, c: next.winner === me ? 1e6 : materialEval(next, me) + moveBias(m) }; });
+    cheap.sort((a, b) => b.c - a.c);
+    return cheap.slice(0, prune).map(x => ({ m: x.m, next: x.next, v: full(x.next) }));
+  }
+
+  // `hardStop` (a clock time) makes the bot fall back to quick material-only choices once passed,
+  // so Master's turns stay bounded in very large multiverses.
+  function botMoves(s, rng, noise, blunder, shallow, prune, ev, hardStop) {
+    ev = ev || evaluate;
+    const rushed = () => hardStop && clock() > hardStop;
     rng = rng || Math.random;
     noise = noise == null ? 0.35 : noise;
     const me = s.turn.color;
@@ -497,12 +540,11 @@
       const todo = pending(cur).filter(l => hasAnyMove(cur, l));
       if (!todo.length) break;
       const scored = [];
+      const full = next => (shallow || rushed() ? (next.winner === me ? 1e6 : materialEval(next, me)) : ev(next, me));
       for (const l of todo) {
-        for (const m of movesForTimeline(cur, l)) {
-          const next = applyMove(cur, m);
+        for (const r of rankMoves(cur, movesForTimeline(cur, l), me, prune, full)) {
           // Forking duplicates a whole board, so plain material sums overrate it; make the bot pay for it.
-          const base = shallow ? (next.winner === me ? 1e6 : materialEval(next, me)) : evaluate(next, me);
-          scored.push({ m, next, sc: base + moveBias(m) + rng() * noise });
+          scored.push({ m: r.m, next: r.next, sc: r.v + moveBias(r.m) + rng() * noise });
         }
       }
       let pick = scored.reduce((a, b) => (b.sc > a.sc ? b : a));
@@ -517,16 +559,15 @@
     // Then the optional boards, on timelines ahead of the present, each looked at once. The bot
     // plays there only when a move clearly beats leaving the board alone, such as taking a king
     // (a held win) or material.
-    const score = next => (shallow ? (next.winner === me ? 1e6 : materialEval(next, me)) : evaluate(next, me));
+    const score = next => (shallow || rushed() ? (next.winner === me ? 1e6 : materialEval(next, me)) : ev(next, me));
     const optional = timelineIds(cur).filter(l => canMoveOn(cur, l) && lastH(cur.timelines[l]) !== cur.turn.present);
     for (const l of optional) {
       if (cur.winner || !canMoveOn(cur, l)) continue;
       const stay = score(cur);
       let pick = null;
-      for (const m of movesForTimeline(cur, l)) {
-        const next = applyMove(cur, m);
-        const sc = score(next) + moveBias(m) + rng() * noise;
-        if (!pick || sc > pick.sc) pick = { m, next, sc };
+      for (const r of rankMoves(cur, movesForTimeline(cur, l), me, prune, score)) {
+        const sc = r.v + moveBias(r.m) + rng() * noise;
+        if (!pick || sc > pick.sc) pick = { m: r.m, next: r.next, sc };
       }
       if (!pick || pick.sc < stay + BOT.optionalMargin) continue;
       moves.push(pick.m);
@@ -594,17 +635,111 @@
     return materialEval(r, me) + 0.35 * chance;
   }
 
-  // Difficulty levels. Easy and Normal play greedily; Hard and Expert search each turn.
+  // ---------- Master: turn search against the opponent's best replies ----------
+  // A "turn" here is a whole turn: one move on every required board plus any optional ones.
+  // For each of its candidate turns, Master works out the opponent's strongest replies, plays its
+  // own follow-up to each, and keeps the turn whose worst case is best.
+
+  const turnKey = t => t.map(m => `${m.from.l},${m.from.h},${m.from.sq}>${m.to.l},${m.to.h},${m.to.sq}`).join('|');
+
+  // Candidate turns for the side to move: the greedy turn, plus greedy completions of the best
+  // opening moves, always including the best forks (forking pulls the present back, which can
+  // delay a win the opponent is holding ahead of the present).
+  function candidateTurns(s, width, prune, ev, until, hardStop) {
+    ev = ev || evaluate;
+    const me = s.turn.color;
+    const firsts = [];
+    for (const l of pending(s).filter(l => hasAnyMove(s, l))) {
+      const all = movesForTimeline(s, l);
+      // Forks are ranked in their own pool so the best ones always get considered.
+      const pools = [all.filter(m => !m.branch), all.filter(m => m.branch)];
+      for (const pool of pools) {
+        for (const r of rankMoves(s, pool, me, prune && prune * 2, next => ev(next, me))) {
+          if (r.next.winner === me) return [[r.m]];
+          firsts.push({ m: r.m, next: r.next, v: r.v + moveBias(r.m) });
+        }
+      }
+    }
+    const out = [], seen = new Set();
+    const add = t => { const k = turnKey(t); if (!seen.has(k)) { seen.add(k); out.push(t); } };
+    add(botMoves(s, zero, 0, 0, false, prune, ev, hardStop));
+    if (!firsts.length) return out;
+    firsts.sort((a, b) => b.v - a.v);
+    const forks = firsts.filter(f => f.m.branch).slice(0, 2);
+    const picks = firsts.slice(0, Math.max(1, width - forks.length));
+    for (const f of [...picks, ...forks]) {
+      if (out.length >= width || (until && clock() > until)) break;
+      add([f.m, ...botMoves(f.next, zero, 0, 0, false, prune, ev, hardStop)]);
+    }
+    return out;
+  }
+
+  // Play a whole turn. Stops early if a move ends the game; otherwise ends the turn.
+  function playTurn(s, turn) {
+    let t = s;
+    for (const m of turn) {
+      t = applyMove(t, m);
+      if (t.winner) return t;
+    }
+    return submitTurn(t);
+  }
+
+  // How `turn` holds up: the worst result over the opponent's strongest replies, each followed by
+  // our own greedy answer.
+  function worstCase(s, turn, me, foe, opts, until, hardStop) {
+    const t = playTurn(s, turn);
+    if (t.winner) return t.winner === me ? 1e7 : t.winner === 'draw' ? 0 : -1e7;
+    if (bestCapture(t, foe) === Infinity) return -1e6; // a king would hang in the present
+    let worst = Infinity;
+    const ev = opts.sharp ? evaluateSharp : evaluate;
+    for (const reply of candidateTurns(t, opts.replies, opts.prune, ev, until, hardStop)) {
+      const r = playTurn(t, reply);
+      let v;
+      if (r.winner) v = r.winner === me ? 1e6 : r.winner === 'draw' ? 0 : -1e6;
+      else {
+        const f = playTurn(r, botMoves(r, zero, 0, 0, false, opts.prune, ev, hardStop));
+        if (f.winner) v = f.winner === me ? 5e4 : f.winner === 'draw' ? 0 : -1e6;
+        else {
+          const risk = opts.sharp ? threatSum(f, foe) : bestCapture(f, foe);
+          v = materialEval(f, me) - (risk === Infinity ? 60 : 0.6 * risk);
+        }
+      }
+      if (v < worst) worst = v;
+      if (worst <= -1e6 || (until && clock() > until)) break;
+    }
+    return worst;
+  }
+
+  function masterTurn(s, opts, rng) {
+    const me = s.turn.color, foe = other(me);
+    const start = clock();
+    const deadline = start + opts.timeMs, hardStop = start + opts.timeMs * 1.5;
+    const cands = candidateTurns(s, opts.rootWidth, opts.prune, opts.sharp ? evaluateSharp : evaluate, start + opts.timeMs * 0.35, hardStop);
+    if (cands.length === 1) return cands[0];
+    let best = cands[0], bestScore = -Infinity;
+    for (const t of cands) {
+      if (bestScore > -Infinity && clock() > deadline) break;
+      const v = worstCase(s, t, me, foe, opts, deadline, hardStop) + rng() * 1e-3;
+      if (v > bestScore) { bestScore = v; best = t; }
+      if (bestScore >= 1e7) break;
+    }
+    return best;
+  }
+
+  // Difficulty levels. Easy and Normal play greedily; Hard and Expert search each turn;
+  // Master searches against the opponent's best replies.
   const LEVELS = {
     easy: { noise: 1.5, blunder: 0.2, shallow: true },
     normal: { noise: 0.35 },
     hard: { search: true, deep: true, width: 6, timeMs: 1500, noise: 0.3 },
     expert: { search: true, deep: true, width: 14, timeMs: 4000, noise: 0.1 },
+    master: { master: true, sharp: true, rootWidth: 12, replies: 3, timeMs: 8000 },
   };
 
   function chooseTurn(s, level, rng) {
     rng = rng || Math.random;
     const L = LEVELS[level] || LEVELS.normal;
+    if (L.master) return masterTurn(s, L, rng);
     return L.search ? searchTurn(s, L, rng) : botMoves(s, rng, L.noise, L.blunder, L.shallow);
   }
 

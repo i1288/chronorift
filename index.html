@@ -275,6 +275,7 @@
             <button class="btn" data-level="normal" aria-pressed="true">Normal</button>
             <button class="btn" data-level="hard" aria-pressed="false">Hard</button>
             <button class="btn" data-level="expert" aria-pressed="false">Expert</button>
+            <button class="btn" data-level="master" aria-pressed="false">Master</button>
           </div>
           <p class="level-note" id="levelNote"></p>
         </div>
@@ -392,7 +393,15 @@
   }
   const frameOf = (l, h) => view().frame(l, h);
   const apply = (m, u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
-  const sqLocal = sq => [PAD + ((sq % N) + 0.5) * SQ, PAD + (N - 1 - ((sq / N) | 0) + 0.5) * SQ];
+  // Boards are drawn with your color at the bottom: flipped when you play Black against the bot or
+  // online. cellOf gives a square's column and row as drawn, counted from the top-left corner.
+  const flipped = () => mode === 'bot-b' || (mode === 'online' && net.me === 'b');
+  const cellOf = sq => {
+    const f = sq % N, r = (sq / N) | 0;
+    return flipped() ? [N - 1 - f, r] : [f, N - 1 - r];
+  };
+  const sqAt = (col, row) => (flipped() ? row * N + (N - 1 - col) : (N - 1 - row) * N + col);
+  const sqLocal = sq => { const [c, r] = cellOf(sq); return [PAD + (c + 0.5) * SQ, PAD + (r + 0.5) * SQ]; };
   const sqCenter = (l, h, sq) => apply(frameOf(l, h), ...sqLocal(sq));
   const boardCenter = (l, h) => apply(frameOf(l, h), BW / 2, BW / 2);
 
@@ -450,12 +459,13 @@
   const isBot = c => mode === 'watch' || botColor() === c;
   const humanTurn = () => mode && !state.winner
     && (mode === 'online' ? state.turn.color === net.me && net.connected : !isBot(state.turn.color));
-  const LEVEL_NAME = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert' };
+  const LEVEL_NAME = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert', master: 'Master' };
   const LEVEL_NOTE = {
     easy: 'Plays loosely and sometimes makes a random move. Good for learning the rules.',
     normal: 'Plays the best-looking move on each board, thinking one move ahead.',
     hard: 'Tries several plans every turn, then plays out your best reply and its own next move before choosing. Usually under a second, up to about two.',
     expert: 'Searches more than twice as many plans as Hard, for longer. Thinks for up to about four seconds.',
+    master: 'For each of its plans it finds your three strongest replies and its own answer to each, counting every threat on every board. Thinks for up to about eight seconds.',
   };
   let level = 'normal';
   try { const v = localStorage.getItem('chronorift-level'); if (LEVEL_NAME[v]) level = v; } catch (e) { /* storage blocked */ }
@@ -563,19 +573,38 @@
     ctx.restore();
   }
 
+  // Arrows: a thick colored shaft over a dark outline, a dot where the move starts and a broad head.
+  // The shaft stops at the head's base so it never pokes past the tip.
+  const OUTLINE = 'rgba(8, 10, 22, 0.6)';
+  function arrowHead(x1, y1, a, width) {
+    const len = Math.max(width * 2.4, 7), half = Math.max(width * 1.6, 4.5);
+    const bx = x1 - len * Math.cos(a), by = y1 - len * Math.sin(a);
+    const path = () => {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(bx + half * Math.sin(a), by - half * Math.cos(a));
+      ctx.lineTo(bx - half * Math.sin(a), by + half * Math.cos(a));
+      ctx.closePath();
+    };
+    return { bx, by, path };
+  }
+
   function arrow(x0, y0, x1, y1, color, width, bend) {
-    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     const dx = x1 - x0, dy = y1 - y0;
     const len = Math.hypot(dx, dy) || 1;
-    const cx = mx - (dy / len) * len * bend, cy = my + (dx / len) * len * bend;
-    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width;
-    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, x1, y1); ctx.stroke();
-    const a = Math.atan2(y1 - cy, x1 - cx), s = width * 3.4;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x1 - s * Math.cos(a - 0.45), y1 - s * Math.sin(a - 0.45));
-    ctx.lineTo(x1 - s * Math.cos(a + 0.45), y1 - s * Math.sin(a + 0.45));
-    ctx.closePath(); ctx.fill();
+    const cx = (x0 + x1) / 2 - (dy / len) * len * bend, cy = (y0 + y1) / 2 + (dx / len) * len * bend;
+    const head = arrowHead(x1, y1, Math.atan2(y1 - cy, x1 - cx), width);
+    const shaft = () => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, head.bx, head.by); };
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = width + 3; shaft(); ctx.stroke();
+    ctx.lineWidth = 3; head.path(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x0, y0, width * 0.9 + 1.5, 0, Math.PI * 2); ctx.fillStyle = OUTLINE; ctx.fill();
+    ctx.strokeStyle = color; ctx.fillStyle = color;
+    ctx.lineWidth = width; shaft(); ctx.stroke();
+    head.path(); ctx.fill();
+    ctx.beginPath(); ctx.arc(x0, y0, width * 0.9, 0, Math.PI * 2); ctx.fill();
+    ctx.lineCap = 'butt';
   }
 
   // Every device draws the same piece font; until it loads, the system's symbol font stands in.
@@ -665,7 +694,8 @@
       if (toMove === 'b') { ctx.lineWidth = 1.5; ctx.strokeStyle = '#4a5682'; ctx.stroke(); }
       for (let sq = 0; sq < N * N; sq++) {
         const fx = sq % N, fy = (sq / N) | 0;
-        const sx = PAD + fx * SQ, sy = PAD + (N - 1 - fy) * SQ;
+        const [c, r] = cellOf(sq);
+        const sx = PAD + c * SQ, sy = PAD + r * SQ;
         ctx.fillStyle = (fx + fy) % 2 ? COLOR.sqLight : COLOR.sqDark;
         ctx.fillRect(sx, sy, SQ, SQ);
         const tint = mk && mk.tint[sq];
@@ -674,7 +704,7 @@
       if (detailed && cam.z > 0.75 && !depth) {
         ctx.font = `500 ${SQ * 0.24}px ${MONO}`;
         ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = 'rgba(20,24,40,0.55)';
-        for (let f = 0; f < N; f++) ctx.fillText(FILES[f], PAD + f * SQ + 2, PAD + N * SQ - 2);
+        for (let c = 0; c < N; c++) ctx.fillText(FILES[flipped() ? N - 1 - c : c], PAD + c * SQ + 2, PAD + N * SQ - 2);
       }
       if (draft) {
         // Unsent boards get a dashed outline in the mover's color.
@@ -684,11 +714,13 @@
     });
 
     const m = frameOf(l, h);
-    for (let fy = N - 1; fy >= 0; fy--) {
-      for (let fx = 0; fx < N; fx++) {
-        const p = b[fy * N + fx];
+    // Far row first, so in the 3D view nearer pieces overlap the ones behind them.
+    for (let row = 0; row < N; row++) {
+      for (let col = 0; col < N; col++) {
+        const sq = sqAt(col, row);
+        const p = b[sq];
         if (!p) continue;
-        const [cx, cy] = apply(m, ...sqLocal(fy * N + fx));
+        const [cx, cy] = apply(m, ...sqLocal(sq));
         drawPiece(p, cx, depth ? cy - LIFT : cy, depth ? SQ * 0.95 : SQ, detailed);
       }
     }
@@ -789,12 +821,24 @@
       ctx.lineWidth = 10;
       ctx.strokeStyle = t.creator === 'w' ? 'rgba(227,169,72,0.22)' : t.creator === 'b' ? 'rgba(108,199,217,0.22)' : 'rgba(152,161,191,0.2)';
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-      if (t.parent) {
-        const [px0, py0] = boardCenter(t.parent.l, t.parent.h);
-        const k = BW * 0.45;
-        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(171,140,255,0.75)'; ctx.setLineDash([8, 6]);
-        ctx.beginPath(); ctx.moveTo(px0, py0); ctx.bezierCurveTo(px0 + tx * k, py0 + ty * k, x0 - tx * k, y0 - ty * k, x0, y0); ctx.stroke();
-        ctx.setLineDash([]);
+      if (t.parent && visible(t.parent.l, t.parent.h)) {
+        // Fork connector: a thick violet band from the board the timeline split from into the new
+        // timeline's first board, leaving and entering through the edges that face along time.
+        const half = (l2, h2) => { const b = boardBox(l2, h2); return tx ? (b[2] - b[0]) / 2 : (b[3] - b[1]) / 2; };
+        const [pcx, pcy] = boardCenter(t.parent.l, t.parent.h);
+        const ps = half(t.parent.l, t.parent.h) + 4, cs = half(l, t.start) + 6;
+        const sx = pcx + tx * ps, sy = pcy + ty * ps, ex = x0 - tx * cs, ey = y0 - ty * cs;
+        const k = Math.max(30, Math.hypot(ex - sx, ey - sy) * 0.4);
+        const c1x = sx + tx * k, c1y = sy + ty * k, c2x = ex - tx * k, c2y = ey - ty * k;
+        const head = arrowHead(ex, ey, Math.atan2(ey - c2y, ex - c2x), 11);
+        const band = () => { ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1x, c1y, c2x, c2y, head.bx, head.by); };
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.strokeStyle = OUTLINE; ctx.lineWidth = 15; band(); ctx.stroke();
+        ctx.lineWidth = 3; head.path(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(171,140,255,0.85)'; ctx.fillStyle = 'rgba(171,140,255,0.95)';
+        ctx.lineWidth = 11; band(); ctx.stroke();
+        head.path(); ctx.fill();
+        ctx.lineCap = 'butt';
       }
       if (cam.z * BW > 40) {
         const [nx, ny, align] = nameAt(l, t.start);
@@ -832,16 +876,23 @@
       }
     }
 
-    // Travel arrows for last turn and this turn.
-    for (const [list, alpha] of [[state.lastTurn, 0.55], [state.thisTurn, 0.95]]) {
+    // Move arrows for last turn and this turn. Moves within a board are drawn on the board they
+    // produced; jumps through time run from the old board to where the piece arrived.
+    for (const [list, alpha] of [[state.lastTurn, 0.6], [state.thisTurn, 0.95]]) {
       for (const m of list) {
-        if (!m.travel || !visible(m.from.l, m.from.h) || !visible(m.branch ? m.newL : m.to.l, m.to.h + 1)) continue;
-        const [x0, y0] = sqCenter(m.from.l, m.from.h, m.from.sq);
-        const [x1, y1] = sqCenter(m.branch ? m.newL : m.to.l, m.to.h + 1, m.to.sq);
+        const color = m.branch ? COLOR.rift : moverColor(m.color);
         ctx.globalAlpha = alpha;
-        if (list === state.thisTurn) ctx.setLineDash([9, 5]);
-        arrow(x0, y0, x1, y1, m.branch ? COLOR.rift : moverColor(m.color), 3.2, 0.18);
-        ctx.setLineDash([]);
+        if (!m.travel) {
+          if (visible(m.from.l, m.from.h + 1)) {
+            const [x0, y0] = sqCenter(m.from.l, m.from.h + 1, m.from.sq);
+            const [x1, y1] = sqCenter(m.from.l, m.from.h + 1, m.to.sq);
+            arrow(x0, y0, x1, y1, color, 4.5, 0);
+          }
+        } else if (visible(m.from.l, m.from.h) && visible(m.branch ? m.newL : m.to.l, m.to.h + 1)) {
+          const [x0, y0] = sqCenter(m.from.l, m.from.h, m.from.sq);
+          const [x1, y1] = sqCenter(m.branch ? m.newL : m.to.l, m.to.h + 1, m.to.sq);
+          arrow(x0, y0, x1, y1, color, m.branch ? 8 : 6.5, 0.18);
+        }
         ctx.globalAlpha = 1;
       }
     }
@@ -852,7 +903,7 @@
       const [ax, ay] = sqCenter(m.from.l, m.from.h, m.from.sq);
       const [kx, ky] = sqCenter(m.to.l, m.to.h, m.to.sq);
       ctx.globalAlpha = 0.85;
-      arrow(ax, ay, kx, ky, COLOR.danger, 2.2, m.travel ? 0.15 : 0);
+      arrow(ax, ay, kx, ky, COLOR.danger, 4, m.travel ? 0.15 : 0);
       ctx.globalAlpha = 1;
       onBoard(m.to.l, m.to.h, () => {
         const [cx, cy] = sqLocal(m.to.sq);
@@ -886,7 +937,7 @@
           const [tx1, ty1] = sqCenter(m.to.l, m.to.h, m.to.sq);
           const hov = isHov(m);
           ctx.globalAlpha = hov ? 1 : hover && hover.sq != null ? 0.3 : 0.6;
-          arrow(fx, fy - LIFT, tx1, ty1, m.branch ? COLOR.rift : side, hov ? 3 : m.travel ? 1.8 : 1.3, m.travel ? 0.22 : 0);
+          arrow(fx, fy - LIFT, tx1, ty1, m.branch ? COLOR.rift : side, hov ? 5 : m.travel ? 2.6 : 2, m.travel ? 0.22 : 0);
         }
         ctx.globalAlpha = 1;
       }
@@ -919,7 +970,8 @@
     }
     if (hover && hover.sq != null) {
       onBoard(hover.l, hover.h, () => {
-        const x = PAD + (hover.sq % N) * SQ, y = PAD + (N - 1 - ((hover.sq / N) | 0)) * SQ;
+        const [c, r] = cellOf(hover.sq);
+        const x = PAD + c * SQ, y = PAD + r * SQ;
         ctx.lineWidth = 2 * px + 0.5; ctx.strokeStyle = 'rgba(255,255,255,0.7)';
         ctx.strokeRect(x + 1, y + 1, SQ - 2, SQ - 2);
       });
@@ -1555,7 +1607,7 @@
       if (u < 0 || v < 0 || u >= BW || v >= BW) continue;
       const lx = u - PAD, ly = v - PAD;
       if (lx < 0 || ly < 0 || lx >= SQ * N || ly >= SQ * N) return { l, h, sq: null };
-      return { l, h, sq: (N - 1 - Math.floor(ly / SQ)) * N + Math.floor(lx / SQ) };
+      return { l, h, sq: sqAt(Math.floor(lx / SQ), Math.floor(ly / SQ)) };
     }
     return null;
   }
