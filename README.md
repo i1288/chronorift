@@ -20,7 +20,7 @@ Then visit <http://localhost:8000>. Opening the file directly (`file://`) works 
 - **Fork the past.** Landing on the latest board of a timeline is free. Landing on a past board opens a new timeline and costs one rift charge; your opponent gains one back (Paradox Echo).
 - **The present.** The present is the earliest timeline tip. You must move on every board at the present, and may move on any other tip where it is your move.
 - **Rift charges.** White starts with 1, Black with 2, and nobody holds more than 2. You also gain one when you lose a knight, bishop, rook or queen.
-- **Winning.** Capture any enemy king on any timeline tip. Kings in the past can't be taken. If the present reaches turn 40, the most material across all tips wins.
+- **Winning.** Capture an enemy king on a board at the present. Kings in the past, or on timelines that have run ahead of the present, can't be taken. If the present reaches turn 40, the most material across all tips wins.
 
 ## Features
 

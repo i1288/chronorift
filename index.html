@@ -231,6 +231,7 @@
     <div class="actions">
       <button class="btn" id="undoBtn" title="Undo last move this turn (Backspace)">Undo</button>
       <button class="btn primary" id="submitBtn" title="End turn (Enter)">End turn</button>
+      <button class="btn primary" id="rematchHud" hidden>Rematch</button>
       <button class="btn" id="menuBtn">Menu</button>
     </div>
   </header>
@@ -298,7 +299,7 @@
           <li><div><strong>Fork the past</strong>Landing on the tip of a timeline is free. Landing on a board in the past opens a new timeline from that moment, and costs <b>1 rift charge</b>. Your opponent gets 1 charge back (Paradox Echo).</div></li>
           <li><div><strong>The present</strong>The present is the earliest timeline tip. You must move on every board at the present (they glow), and you may move on any other tip where it is your move. Then end your turn.</div></li>
           <li><div><strong>Rift charges</strong>White starts with 1, Black with 2. You hold at most 2. You gain one when your opponent opens a timeline, and one whenever you lose a knight, bishop, rook or queen.</div></li>
-          <li><div><strong>Take a king, win the game</strong>Capture any enemy king on any timeline tip and you win on the spot. Kings in the past can't be taken. A red ring warns you when a king of yours can be captured if you end the turn. If the present reaches turn 40, the most material across all tips wins.</div></li>
+          <li><div><strong>Take a king, win the game</strong>Capture an enemy king on a board at the present and you win on the spot. Kings in the past, or on timelines that have run ahead of the present, can't be taken. A red ring warns you when a king of yours can be captured if you end the turn. If the present reaches turn 40, the most material across all tips wins.</div></li>
         </ol>
         <p class="why">Why it stays fair: Black's extra charge offsets White's first move. Paradox Echo makes every fork a trade, so nobody can flood the board with timelines. Losing pieces refills your charges, so the side that's behind always has a way to strike back through time.</p>
         <p class="why">Controls: tap a piece, then a highlighted square on any board. Tap any other piece, the opponent's or one in the past, to preview where it could go. Moves you haven't sent yet sit on dashed draft boards; tap ↺ on one to take back just that move. Switch between Grid, Vertical and 3D views at the top left; in 3D you can hide the opponent's past boards to see how your own pieces line up through time. Drag to pan, scroll or pinch to zoom. <kbd>Enter</kbd> ends the turn, <kbd>Backspace</kbd> takes back your last move, <kbd>Space</kbd> jumps to the present, <kbd>V</kbd> changes the view, <kbd>H</kbd> hides the opponent's boards in 3D.</p>
@@ -338,7 +339,8 @@
         <h2 id="overTitle">White wins</h2>
         <p id="overText"></p>
         <div class="row">
-          <button class="btn primary" id="againBtn">New game</button>
+          <button class="btn primary" id="rematchBtn">Rematch</button>
+          <button class="btn" id="againBtn">New game</button>
           <button class="btn" data-close="overVeil">Look at the board</button>
         </div>
       </div>
@@ -993,7 +995,9 @@
     pips($('pipsB'), state.charges.b);
 
     const mine = canEdit();
-    $('undoBtn').hidden = $('submitBtn').hidden = mode === 'watch';
+    const over = !!(mode && state.winner);
+    $('undoBtn').hidden = $('submitBtn').hidden = mode === 'watch' || over;
+    $('rematchHud').hidden = !over;
     $('undoBtn').disabled = !mine || !turnStart || !state.thisTurn.length;
     const can = mine && R.canSubmit(state);
     const sb = $('submitBtn');
@@ -1325,7 +1329,7 @@
     text += ` The game spread over ${nTl} timeline${nTl > 1 ? 's' : ''}.`;
     $('overTitle').textContent = title;
     $('overText').textContent = text;
-    $('againBtn').textContent = mode === 'online' ? 'Rematch' : 'New game';
+    $('rematchBtn').textContent = rematchLabel();
     renderHud(); updateHint();
     setTimeout(() => { $('overVeil').hidden = false; }, 900);
   }
@@ -1636,10 +1640,24 @@
   $('submitBtn').onclick = endTurn;
   $('undoBtn').onclick = () => undoMove(state.thisTurn.length - 1);
   $('menuBtn').onclick = () => { $('startVeil').hidden = false; };
-  $('againBtn').onclick = () => {
-    if (mode === 'online' && net.connected) { startRematch(); send({ type: 'rematch' }); return; }
-    $('overVeil').hidden = true; $('startVeil').hidden = false;
-  };
+  // Rematch: the same kind of game again. Against the bot and online you switch sides.
+  const rematchLabel = () => (mode === 'online' || mode === 'bot-w' || mode === 'bot-b' ? 'Rematch, switch sides' : 'Rematch');
+  function rematch() {
+    if (mode === 'online') {
+      if (!net.connected) return toast("Your opponent is disconnected, so a rematch can't start. They can reopen the link to rejoin.");
+      startRematch();
+      send({ type: 'rematch' });
+      return;
+    }
+    if (mode === 'bot-w' || mode === 'bot-b') {
+      newGame(mode === 'bot-w' ? 'bot-b' : 'bot-w');
+      return toast(`Rematch: you play ${mode === 'bot-w' ? 'White' : 'Black'} this time.`, mode === 'bot-w' ? 'w' : 'b');
+    }
+    newGame(mode);
+  }
+  $('rematchBtn').onclick = rematch;
+  $('rematchHud').onclick = rematch;
+  $('againBtn').onclick = () => { $('overVeil').hidden = true; $('startVeil').hidden = false; };
   $('onlineChoice').onclick = openOnline;
   $('onlineChoice').setAttribute('aria-disabled', String(!onlineCapable()));
   $('hostBtn').onclick = hostGame;

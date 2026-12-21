@@ -150,8 +150,21 @@
     const b = board(s, l, h);
     const p = b && b[sq];
     if (!p) return [];
-    return genMovesAt(s, l, colorAt(h) === p[0] ? h : h + 1, b, sq)
+    return genMovesAt(s, l, colorAt(h) === p[0] ? h : h + 1, b, sq, { present: presentFor(s, p[0]) })
       .map(m => (m.travel ? m : { ...m, to: { ...m.to, h }, branch: false }));
+  }
+
+  // The present `side` will move in: now if it's their turn, otherwise once the current turn ends,
+  // when every required board has moved on to their color.
+  function presentFor(s, side) {
+    if (side === s.turn.color) return s.turn.present;
+    let p = Infinity;
+    for (const k in s.timelines) {
+      const h = lastH(s.timelines[k]);
+      if (colorAt(h) === side) p = Math.min(p, h);
+      else if (h === s.turn.present) p = Math.min(p, h + 1);
+    }
+    return p;
   }
 
   function genMovesAt(s, l, h, b, sq, opts) {
@@ -160,6 +173,13 @@
     if (!p) return [];
     const c = p[0], kind = p[1];
     const canBranch = opts.ignoreCharges || s.charges[c] > 0;
+    // Kings can only be taken on a board at the present. Kings in the past, or on timelines that
+    // have run ahead of the present, are out of reach.
+    let now;
+    const kingOk = (tl, th) => {
+      if (now === undefined) now = opts.present != null ? opts.present : presentFor(s, c);
+      return th === now && isTip(s, tl, th);
+    };
     const x0 = sq % SIZE, y0 = (sq / SIZE) | 0;
     const out = [];
     const make = (tl, th, tsq, captured, travel) => {
@@ -181,7 +201,7 @@
         if (x < 0 || x >= SIZE) continue;
         const tsq = y * SIZE + x;
         const o = b[tsq];
-        if (o && o[0] !== c) out.push(make(l, h, tsq, o, false));
+        if (o && o[0] !== c && (o[1] !== 'K' || kingOk(l, h))) out.push(make(l, h, tsq, o, false));
         else if (!o && b[EP] === tsq) {
           const m = make(l, h, tsq, other(c) + 'P', false);
           m.epSq = tsq - dir * SIZE;
@@ -205,8 +225,7 @@
         const occ = tb[tsq];
         if (occ && occ[0] === c) break;
         const branch = travel && !isTip(s, tl, th);
-        // Kings in the past are untouchable: history can't be rewritten to remove a king.
-        const legal = (!branch || canBranch) && !(branch && occ && occ[1] === 'K');
+        const legal = (!branch || canBranch) && !(occ && occ[1] === 'K' && !kingOk(tl, th));
         if (legal && (occ || !opts.capturesOnly)) out.push(make(tl, th, tsq, occ, travel));
         if (occ || !slide) break;
       }
@@ -549,6 +568,6 @@
     colorAt, other, turnOf, lastH, tip,
     newGame, clone, timelineIds, board, isTip, present, pending, canMoveOn,
     genMoves, previewMoves, movesForTimeline, hasAnyMove, applyMove, canSubmit, submitTurn,
-    kingThreats, score, evaluate, botMoves, chooseTurn, LEVELS, BOT,
+    kingThreats, presentFor, score, evaluate, botMoves, chooseTurn, LEVELS, BOT,
   };
 });
