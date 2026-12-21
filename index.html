@@ -454,8 +454,8 @@
   const LEVEL_NOTE = {
     easy: 'Plays loosely and sometimes makes a random move. Good for learning the rules.',
     normal: 'Plays the best-looking move on each board, thinking one move ahead.',
-    hard: 'Tries several plans every turn and checks your best reply to each. Thinks for about a second.',
-    expert: 'Also plays out its own next turn before choosing. Thinks for up to about five seconds.',
+    hard: 'Tries several plans every turn, then plays out your best reply and its own next move before choosing. Usually under a second, up to about two.',
+    expert: 'Searches more than twice as many plans as Hard, for longer. Thinks for up to about four seconds.',
   };
   let level = 'normal';
   try { const v = localStorage.getItem('chronorift-level'); if (LEVEL_NAME[v]) level = v; } catch (e) { /* storage blocked */ }

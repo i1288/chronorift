@@ -480,10 +480,11 @@
     return worst === Infinity ? v - 5e5 : v - 0.9 * worst;
   }
 
-  const BOT = { forkCost: 1.5, castleBonus: 0.6 };
+  const BOT = { forkCost: 1.5, castleBonus: 0.6, optionalMargin: 1.5 };
   const moveBias = m => (m.branch ? -BOT.forkCost : 0) + (m.castle ? BOT.castleBonus : 0);
 
-  // Greedy turn: on each required board in turn, play the move that scores best right away.
+  // Greedy turn: on each required board in turn, play the move that scores best right away,
+  // then take any clearly good moves on optional boards.
   // Easy plays `shallow`: it counts material but never looks at what the opponent can take back,
   // and with chance `blunder` it plays a random move instead.
   function botMoves(s, rng, noise, blunder, shallow) {
@@ -512,6 +513,25 @@
       moves.push(pick.m);
       cur = pick.next;
     }
+
+    // Then the optional boards, on timelines ahead of the present, each looked at once. The bot
+    // plays there only when a move clearly beats leaving the board alone, such as taking a king
+    // (a held win) or material.
+    const score = next => (shallow ? (next.winner === me ? 1e6 : materialEval(next, me)) : evaluate(next, me));
+    const optional = timelineIds(cur).filter(l => canMoveOn(cur, l) && lastH(cur.timelines[l]) !== cur.turn.present);
+    for (const l of optional) {
+      if (cur.winner || !canMoveOn(cur, l)) continue;
+      const stay = score(cur);
+      let pick = null;
+      for (const m of movesForTimeline(cur, l)) {
+        const next = applyMove(cur, m);
+        const sc = score(next) + moveBias(m) + rng() * noise;
+        if (!pick || sc > pick.sc) pick = { m, next, sc };
+      }
+      if (!pick || pick.sc < stay + BOT.optionalMargin) continue;
+      moves.push(pick.m);
+      cur = pick.next;
+    }
     return moves;
   }
 
@@ -531,12 +551,16 @@
         firsts.push({ m, next, v: evaluate(next, me) + moveBias(m) });
       }
     }
-    if (!firsts.length) return [];
+    // No required board to move on: just take any clearly good moves on optional boards.
+    if (!firsts.length) return botMoves(s, zero, 0);
     firsts.sort((a, b) => b.v - a.v);
 
-    let best = null, bestScore = -Infinity;
+    // The plain greedy turn is always one of the plans compared, so searching never does worse
+    // than it by the search's own judgment.
+    let best = botMoves(s, zero, 0);
+    let bestScore = scoreTurn(s, best, me, foe, opts.deep);
     for (let i = 0; i < Math.min(opts.width, firsts.length); i++) {
-      if (i > 0 && clock() - started > opts.timeMs) break;
+      if (clock() - started > opts.timeMs) break;
       const f = firsts[i];
       const seq = [f.m, ...botMoves(f.next, zero, 0)];
       const sc = scoreTurn(s, seq, me, foe, opts.deep) + moveBias(f.m) + (rng() - 0.5) * opts.noise;
@@ -574,8 +598,8 @@
   const LEVELS = {
     easy: { noise: 1.5, blunder: 0.2, shallow: true },
     normal: { noise: 0.35 },
-    hard: { search: true, width: 8, timeMs: 1500, noise: 0.3 },
-    expert: { search: true, deep: true, width: 10, timeMs: 3500, noise: 0.1 },
+    hard: { search: true, deep: true, width: 6, timeMs: 1500, noise: 0.3 },
+    expert: { search: true, deep: true, width: 14, timeMs: 4000, noise: 0.1 },
   };
 
   function chooseTurn(s, level, rng) {
