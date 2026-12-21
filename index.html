@@ -419,11 +419,20 @@
   const aboveEdge = (l, h, u, lift) => { const [x, y] = apply(frameOf(l, h), u, 0); return [x, y - lift]; };
   const badgeAt = (l, h) => aboveEdge(l, h, BW - 26, 12);
 
+  // A timeline's name sits beside its first board, on the side the fork connector comes in from,
+  // so a forked timeline's name is moved along that side away from its parent, clear of the arrow.
   function nameAt(l, h) {
     const [x0, y0, x1, y1] = boardBox(l, h, true);
-    if (viewKey === 'grid') return [x0 - 14, (y0 + LABEL + y1) / 2, 'right'];
-    if (viewKey === 'column') return [(x0 + x1) / 2, y0 - 20, 'center'];
-    return [(x0 + x1) / 2, y1 + 30, 'center'];
+    const t = state.timelines[l];
+    let away = 0;
+    if (t && t.parent) {
+      const [cx, cy] = boardCenter(l, h), [px, py] = boardCenter(t.parent.l, t.parent.h);
+      away = viewKey === 'grid' ? Math.sign(cy - py) : Math.sign(cx - px);
+    }
+    const shift = away * BW * 0.32;
+    if (viewKey === 'grid') return [x0 - 14, (y0 + LABEL + y1) / 2 + shift, 'right'];
+    if (viewKey === 'column') return [(x0 + x1) / 2 + shift, y0 - 20, 'center'];
+    return [(x0 + x1) / 2 + shift, y1 + 30, 'center'];
   }
 
   const lName = l => (l === 0 ? 'L0' : l > 0 ? 'L+' + l : 'L−' + -l);
