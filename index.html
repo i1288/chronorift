@@ -6,7 +6,7 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Figtree:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Figtree:wght@400;500;600&family=JetBrains+Mono:wght@500&family=Noto+Sans+Symbols+2&display=swap">
 <style>
   /* Layout: the multiverse is one pannable canvas; a thin instrument strip rides on top, controls float at the edges. */
   :root {
@@ -576,22 +576,54 @@
     ctx.closePath(); ctx.fill();
   }
 
+  // Every device draws the same piece font; until it loads, the system's symbol font stands in.
+  const PIECE_FONT = '"Noto Sans Symbols 2", "DejaVu Sans", "Segoe UI Symbol", "Apple Symbols", sans-serif';
+  // Symbol fonts place chess glyphs differently, so each glyph's ink is measured and centered on its
+  // square. All pieces are sized from the king, so their relative sizes stay the font's own.
+  const glyphFit = new Map();
+  function glyphMetrics(g) {
+    let fit = glyphFit.get(g);
+    if (!fit) {
+      ctx.save();
+      ctx.font = `100px ${PIECE_FONT}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      const box = ch => {
+        const m = ctx.measureText(ch);
+        return m.actualBoundingBoxAscent != null
+          ? { l: m.actualBoundingBoxLeft, r: m.actualBoundingBoxRight, a: m.actualBoundingBoxAscent, d: m.actualBoundingBoxDescent }
+          : { l: 0, r: m.width, a: 75, d: 0 };
+      };
+      const k = box(GLYPH.K), m = box(g);
+      ctx.restore();
+      const scale = 0.72 / ((k.a + k.d) / 100 || 1);
+      fit = { scale, dx: (m.r - m.l) / 200, dy: (m.d - m.a) / 200 };
+      glyphFit.set(g, fit);
+    }
+    return fit;
+  }
+  if (document.fonts) {
+    document.fonts.load(`48px "Noto Sans Symbols 2"`, Object.values(GLYPH).join('')).then(() => glyphFit.clear(), () => {});
+  }
+
   function drawPiece(p, cx, cy, size, detailed) {
     if (!detailed) {
       ctx.fillStyle = p[0] === 'w' ? '#fbf7ec' : '#1a1e2e';
       ctx.beginPath(); ctx.arc(cx, cy, size * (p[1] === 'P' ? 0.2 : 0.32), 0, Math.PI * 2); ctx.fill();
       return;
     }
-    ctx.font = `${size * 0.84}px "DejaVu Sans", "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", sans-serif`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const g = GLYPH[p[1]], y = cy + size * 0.04;
+    const g = GLYPH[p[1]];
+    const fit = glyphMetrics(g);
+    const fs = size * fit.scale;
+    ctx.font = `${fs}px ${PIECE_FONT}`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    const x = cx - fit.dx * fs, y = cy - fit.dy * fs;
     ctx.lineJoin = 'round';
     if (p[0] === 'w') {
-      ctx.lineWidth = size * 0.09; ctx.strokeStyle = '#151827'; ctx.strokeText(g, cx, y);
-      ctx.fillStyle = '#fbf7ec'; ctx.fillText(g, cx, y);
+      ctx.lineWidth = size * 0.09; ctx.strokeStyle = '#151827'; ctx.strokeText(g, x, y);
+      ctx.fillStyle = '#fbf7ec'; ctx.fillText(g, x, y);
     } else {
-      ctx.lineWidth = size * 0.07; ctx.strokeStyle = '#d9d2c0'; ctx.strokeText(g, cx, y);
-      ctx.fillStyle = '#191d2c'; ctx.fillText(g, cx, y);
+      ctx.lineWidth = size * 0.07; ctx.strokeStyle = '#d9d2c0'; ctx.strokeText(g, x, y);
+      ctx.fillStyle = '#191d2c'; ctx.fillText(g, x, y);
     }
   }
 

@@ -144,11 +144,14 @@
 
   // Where a piece on any board could go: it moves as if at h, the next board where its side is to move.
   // Used to preview opponent pieces and pieces in the past; these moves are never played.
+  // Moves within the board are reported on the piece's own board, since the board they would
+  // really land on may not exist yet; jumps through time keep their real target boards.
   function previewMoves(s, l, h, sq) {
     const b = board(s, l, h);
     const p = b && b[sq];
     if (!p) return [];
-    return genMovesAt(s, l, colorAt(h) === p[0] ? h : h + 1, b, sq);
+    return genMovesAt(s, l, colorAt(h) === p[0] ? h : h + 1, b, sq)
+      .map(m => (m.travel ? m : { ...m, to: { ...m.to, h }, branch: false }));
   }
 
   function genMovesAt(s, l, h, b, sq, opts) {
