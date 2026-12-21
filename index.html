@@ -299,7 +299,7 @@
           <li><div><strong>Fork the past</strong>Landing on the tip of a timeline is free. Landing on a board in the past opens a new timeline from that moment, and costs <b>1 rift charge</b>. Your opponent gets 1 charge back (Paradox Echo).</div></li>
           <li><div><strong>The present</strong>The present is the earliest timeline tip. You must move on every board at the present (they glow), and you may move on any other tip where it is your move. Then end your turn.</div></li>
           <li><div><strong>Rift charges</strong>White starts with 1, Black with 2. You hold at most 2. You gain one when your opponent opens a timeline, and one whenever you lose a knight, bishop, rook or queen.</div></li>
-          <li><div><strong>Take a king, win the game</strong>Capture an enemy king on a board at the present and you win on the spot. Kings in the past, or on timelines that have run ahead of the present, can't be taken. A red ring warns you when a king of yours can be captured if you end the turn. If the present reaches turn 40, the most material across all tips wins.</div></li>
+          <li><div><strong>Take a king, win the game</strong>Capture an enemy king on a board at the present and you win on the spot. You can also take a king on a timeline that has run ahead of the present: that win counts once the present reaches the board, unless your opponent wins first or pulls the present back by forking the past. Kings in the past can't be taken. A red ring warns you when a king of yours can be captured if you end the turn; a dashed one means the loss would come once the present catches up. If the present reaches turn 40, a king already taken ahead of the present decides the game; otherwise the most material across all tips wins.</div></li>
         </ol>
         <p class="why">Why it stays fair: Black's extra charge offsets White's first move. Paradox Echo makes every fork a trade, so nobody can flood the board with timelines. Losing pieces refills your charges, so the side that's behind always has a way to strike back through time.</p>
         <p class="why">Controls: tap a piece, then a highlighted square on any board. Tap any other piece, the opponent's or one in the past, to preview where it could go. Moves you haven't sent yet sit on dashed draft boards; tap ↺ on one to take back just that move. Switch between Grid, Vertical and 3D views at the top left; in 3D you can hide the opponent's past boards to see how your own pieces line up through time. Drag to pan, scroll or pinch to zoom. <kbd>Enter</kbd> ends the turn, <kbd>Backspace</kbd> takes back your last move, <kbd>Space</kbd> jumps to the present, <kbd>V</kbd> changes the view, <kbd>H</kbd> hides the opponent's boards in 3D.</p>
@@ -701,14 +701,18 @@
       ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = isTip ? COLOR.ink : COLOR.muted;
       ctx.fillText(label, lx, ly);
-      if (draft) {
-        const x = lx + ctx.measureText(label).width + 7;
+      // Tags after the label: DRAFT for unsent boards, KING TAKEN where a held win waits.
+      let x = lx + ctx.measureText(label).width + 7;
+      const tag = (text, fill) => {
         ctx.font = `600 8px ${MONO}`;
-        const w = ctx.measureText('DRAFT').width + 8;
+        const w = ctx.measureText(text).width + 8;
         rrect(x, ly - 9, w, 12, 3);
-        ctx.fillStyle = moverColor(draft.color); ctx.fill();
-        ctx.fillStyle = '#141b34'; ctx.fillText('DRAFT', x + 4, ly - 0.5);
-      }
+        ctx.fillStyle = fill; ctx.fill();
+        ctx.fillStyle = '#141b34'; ctx.fillText(text, x + 4, ly - 0.5);
+        x += w + 5;
+      };
+      if (draft) tag('DRAFT', moverColor(draft.color));
+      if ((state.held || []).some(d => d.l === l && d.h === h)) tag('KING TAKEN', COLOR.danger);
       // Who moves next on this board.
       const [dx, dy] = aboveEdge(l, h, BW - 7, 11.5);
       ctx.beginPath(); ctx.arc(dx, dy, 4, 0, Math.PI * 2);
@@ -853,7 +857,9 @@
       onBoard(m.to.l, m.to.h, () => {
         const [cx, cy] = sqLocal(m.to.sq);
         ctx.lineWidth = 2.5 + 1.5 * pulse; ctx.strokeStyle = COLOR.danger;
+        if (m.held) ctx.setLineDash([4, 3]);
         ctx.beginPath(); ctx.arc(cx, cy, SQ * 0.55, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
       });
     }
     for (const m of chances) {
@@ -980,7 +986,9 @@
       else if (mode === 'online' && c !== net.me) todoText = net.connected ? 'Waiting for your opponent…' : 'Opponent disconnected';
       else if (todo.length) todoText = `${todo.length} board${todo.length > 1 ? 's' : ''} need${todo.length > 1 ? '' : 's'} a move`;
       else todoText = optional.length ? 'Ready. Optional boards are outlined.' : 'Ready to end your turn';
-      $('todoText').textContent = `${todoText} · ${nTl} timeline${nTl > 1 ? 's' : ''}`;
+      const waiting = (state.held || []).slice().sort((a, b) => a.h - b.h)[0];
+      const heldText = waiting ? ` · ${SIDE[waiting.winner]} wins when the present reaches T${R.turnOf(waiting.h)}` : '';
+      $('todoText').textContent = `${todoText} · ${nTl} timeline${nTl > 1 ? 's' : ''}${heldText}`;
     }
 
     const name = side => mode === 'online' ? (side === net.me ? 'You' : 'Opponent')
@@ -1014,6 +1022,9 @@
       : `${PIECE[m.piece[1]]} to <b>${where}</b>`;
     if (m.castle) txt = `${preview ? 'Could castle' : 'King castles'} ${m.castle.rookFrom < m.from.sq ? 'queenside' : 'kingside'} to <b>${where}</b>`;
     if (m.captured) txt += `, taking ${SIDE[m.captured[0]]}'s ${PIECE[m.captured[1]].toLowerCase()}${m.epSq != null ? ' en passant' : ''}`;
+    if (!preview && m.captured && m.captured[1] === 'K' && m.to.h !== state.turn.present) {
+      txt += `. <b>This board is ahead of the present, so it counts as a win once the present reaches T${R.turnOf(m.to.h + 1)}.</b>`;
+    }
     if (m.branch) txt += preview ? '. <span class="rift">That would fork a new timeline.</span>' : '. <span class="rift">Opens a new timeline, costs 1 rift charge.</span>';
     return txt;
   }
@@ -1061,7 +1072,12 @@
       return;
     }
     if (chances.length) { el.innerHTML = '<b>An enemy king is exposed.</b> Look for the dashed gold ring.'; return; }
-    if (threats.length) { el.innerHTML = '<span class="danger">A red ring marks a king you would lose if you end the turn now.</span>'; return; }
+    if (threats.length) {
+      el.innerHTML = threats.some(m => !m.held)
+        ? '<span class="danger">A red ring marks a king you would lose if you end the turn now.</span>'
+        : '<span class="danger">A dashed red ring marks a king your opponent could take ahead of the present. You would lose once the present catches up.</span>';
+      return;
+    }
     const todo = R.pending(state).filter(l => R.hasAnyMove(state, l));
     if (todo.length) el.innerHTML = 'Tap a piece on a <b>glowing</b> board to move it. Tap any other piece to preview its moves.';
     else if (state.thisTurn.length) el.innerHTML = 'Dashed <b>draft</b> boards aren\'t sent until you end your turn. Tap ↺ on one to take that move back.';
@@ -1095,6 +1111,7 @@
       if (e.type === 'branch') toast(`${SIDE[e.color]} forked the past into ${lName(e.l)}.${e.echo ? ` ${SIDE[R.other(e.color)]} gains a rift charge.` : ''}`);
       if (e.type === 'comeback') toast(`${SIDE[e.color]} lost a ${PIECE[e.piece[1]].toLowerCase()} and gains a rift charge.`, e.color);
       if (e.type === 'promote') toast(`${SIDE[e.color]} promotes a pawn to a queen.`, e.color);
+      if (e.type === 'held') toast(`${SIDE[e.color]} takes a king on ${lName(e.l)}, ahead of the present. It counts as a win once the present reaches T${R.turnOf(e.h)}.`, e.color);
       if (e.type === 'pass') toast(`${lName(e.l)}: ${SIDE[e.color]} has no legal move there, so the board passes.`, e.color);
     }
   }
@@ -1284,7 +1301,8 @@
     txt += '.';
 
     const why = [];
-    if (m.captured && m.captured[1] === 'K') why.push('That ends the game.');
+    if (m.captured && m.captured[1] === 'K' && after.winner) why.push('That ends the game.');
+    else if (m.captured && m.captured[1] === 'K') why.push(`The board is ahead of the present, so the win counts once the present reaches T${R.turnOf(m.to.h + 1)}, unless ${SIDE[R.other(m.color)]} wins first or pulls the present back.`);
     else {
       if (m.branch) {
         why.push(`Forking costs ${who} a rift charge, and ${SIDE[R.other(m.color)]} gets one back.`);
@@ -1313,10 +1331,14 @@
   function gameOver() {
     const s = state;
     let title, text;
-    if (s.result === 'regicide') {
+    if (s.result === 'regicide' || s.result === 'held') {
       const m = s.decisive;
       title = `${SIDE[s.winner]} wins`;
       text = `${PIECE[m.piece[1]]} takes the king on ${lName(m.to.l)}, turn ${R.turnOf(m.to.h)}, square ${sqName(m.to.sq)}.`;
+      if (s.result === 'held') {
+        text = `${PIECE[m.piece[1]]} took the king on ${lName(m.to.l)}, turn ${R.turnOf(m.to.h)}, square ${sqName(m.to.sq)}, ahead of the present. `
+          + (R.turnOf(s.turn.present) > R.RULES.turnLimit ? 'The game reached the turn limit, so that capture decides it.' : 'The present has now caught up, so it counts.');
+      }
       if (botColor()) title = s.winner === botColor() ? 'Rift Bot wins' : 'You win';
       if (mode === 'online') title = s.winner === net.me ? 'You win' : 'Your opponent wins';
       if (mode === 'watch') comAdd(`<b>${SIDE[s.winner]} wins.</b> ${text}`, s.winner);

@@ -68,7 +68,7 @@
       timelines: { 0: { l: 0, start: 0, boards: [initialBoard()], parent: null, creator: null } },
       minL: 0, maxL: 0,
       charges: { ...RULES.startCharges },
-      winner: null, result: null, decisive: null,
+      winner: null, result: null, decisive: null, held: [],
       turnCount: 0, thisTurn: [], lastTurn: [], log: [], events: [],
     };
     startTurn(s);
@@ -80,6 +80,7 @@
     return {
       ...s, timelines: { ...s.timelines },
       charges: { ...s.charges },
+      held: (s.held || []).slice(),
       turn: { ...s.turn, mandatory: s.turn.mandatory.slice() },
       thisTurn: s.thisTurn.slice(), log: s.log.slice(), events: [],
     };
@@ -119,6 +120,15 @@
       color: colorAt(p),
       mandatory: timelineIds(s).filter(l => lastH(s.timelines[l]) === p),
     };
+    // A king taken ahead of the present wins once the present reaches that board. At the turn
+    // limit, a king taken but not yet reached still beats counting material.
+    const held = (s.held || []).slice().sort((a, b) => a.h - b.h);
+    const due = held.find(d => d.h <= p) || (turnOf(p) > RULES.turnLimit && held[0]);
+    if (!s.winner && due) {
+      s.winner = due.winner;
+      s.result = 'held';
+      s.decisive = due.rec;
+    }
     if (!s.winner && turnOf(p) > RULES.turnLimit) {
       const sc = score(s);
       s.winner = sc.w > sc.b ? 'w' : sc.b > sc.w ? 'b' : 'draw';
@@ -150,7 +160,7 @@
     const b = board(s, l, h);
     const p = b && b[sq];
     if (!p) return [];
-    return genMovesAt(s, l, colorAt(h) === p[0] ? h : h + 1, b, sq, { present: presentFor(s, p[0]) })
+    return genMovesAt(s, l, colorAt(h) === p[0] ? h : h + 1, b, sq)
       .map(m => (m.travel ? m : { ...m, to: { ...m.to, h }, branch: false }));
   }
 
@@ -173,13 +183,8 @@
     if (!p) return [];
     const c = p[0], kind = p[1];
     const canBranch = opts.ignoreCharges || s.charges[c] > 0;
-    // Kings can only be taken on a board at the present. Kings in the past, or on timelines that
-    // have run ahead of the present, are out of reach.
-    let now;
-    const kingOk = (tl, th) => {
-      if (now === undefined) now = opts.present != null ? opts.present : presentFor(s, c);
-      return th === now && isTip(s, tl, th);
-    };
+    // Kings in the past are out of reach: history can't be rewritten to remove a king.
+    const kingOk = (tl, th) => isTip(s, tl, th);
     const x0 = sq % SIZE, y0 = (sq / SIZE) | 0;
     const out = [];
     const make = (tl, th, tsq, captured, travel) => {
@@ -319,10 +324,16 @@
       }
     }
 
+    let heldWin = null;
     if (m.captured) {
-      if (m.captured[1] === 'K') {
+      if (m.captured[1] === 'K' && m.to.h === s.turn.present) {
         s.winner = c;
         s.result = 'regicide';
+      } else if (m.captured[1] === 'K') {
+        // Taken on a timeline ahead of the present: the win waits until the present gets there.
+        heldWin = { winner: c, l: m.travel ? m.to.l : m.from.l, h: m.to.h + 1, rec: null };
+        s.held = [...s.held, heldWin];
+        s.events.push({ type: 'held', color: c, l: heldWin.l, h: heldWin.h });
       } else if (m.captured[1] !== 'P' && RULES.comeback) {
         const before = s.charges[foe];
         s.charges[foe] = Math.min(RULES.maxCharges, before + 1);
@@ -335,6 +346,7 @@
     const rec = { from: m.from, to: m.to, piece: m.piece, captured: m.captured, travel: m.travel, branch: m.branch, promoted: piece !== m.piece, castle: m.castle || null, epSq: m.epSq ?? null, newL, color: c };
     s.thisTurn.push(rec);
     s.log.push(rec);
+    if (heldWin) heldWin.rec = rec;
     if (s.winner === c) s.decisive = rec;
     return s;
   }
@@ -363,10 +375,12 @@
   // Every way `attacker` could take a king on their next turn, given the boards as they stand.
   function kingThreats(s, attacker) {
     const out = [];
+    const now = presentFor(s, attacker);
     for (const l of timelineIds(s)) {
       if (colorAt(lastH(s.timelines[l])) !== attacker) continue;
       for (const m of movesForTimeline(s, l, { ignoreCharges: true, capturesOnly: true })) {
-        if (m.captured && m.captured[1] === 'K') out.push(m);
+        // `held` marks a capture ahead of the present: it wins only once the present arrives.
+        if (m.captured && m.captured[1] === 'K') out.push({ ...m, held: m.to.h !== now });
       }
     }
     return out;
@@ -412,7 +426,12 @@
     return false;
   }
 
+  // What a king taken ahead of the present is worth to the bot: nearly a win, but the opponent
+  // can still win first or pull the present back.
+  const HELD_WIN = 40;
+
   // Material, pawn advance, centralized minor pieces and spare rift charges, from `me`'s side.
+  // Kings taken ahead of the present count as HELD_WIN each.
   function materialEval(s, me) {
     const foe = other(me);
     let v = 0;
@@ -429,6 +448,7 @@
         v += p[0] === me ? val : -val;
       }
     }
+    for (const d of s.held || []) v += d.winner === me ? HELD_WIN : -HELD_WIN;
     return v + 0.8 * (s.charges[me] - s.charges[foe]);
   }
 
@@ -436,13 +456,14 @@
   // discounted when the target is defended on its own board. Infinity means a king is takeable.
   function bestCapture(s, attacker) {
     const victim = other(attacker);
+    const now = presentFor(s, attacker);
     let best = 0;
     for (const l of timelineIds(s)) {
       if (colorAt(lastH(s.timelines[l])) !== attacker) continue;
       for (const m of movesForTimeline(s, l, { capturesOnly: true })) {
         if (!m.captured) continue;
-        if (m.captured[1] === 'K') return Infinity;
-        let gain = VALUE[m.captured[1]];
+        if (m.captured[1] === 'K' && m.to.h === now) return Infinity;
+        let gain = m.captured[1] === 'K' ? HELD_WIN : VALUE[m.captured[1]];
         if (m.branch) gain *= 0.5;
         else if (defendedSpatially(board(s, m.to.l, m.to.h), m.to.sq, victim)) gain = Math.max(0, gain - VALUE[m.piece[1]] - 0.2);
         best = Math.max(best, gain);
