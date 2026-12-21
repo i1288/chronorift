@@ -1,0 +1,33 @@
+# Chronorift
+
+Chess across a branching multiverse. Pieces move through files, ranks, turns and timelines. Reach into the past to fork a new timeline, but every timeline you open hands your opponent a fresh king to hunt.
+
+It runs in the browser with no build step and no dependencies: open `index.html` through any static file server.
+
+```bash
+python3 -m http.server 8000
+```
+
+Then visit <http://localhost:8000>. Opening the file directly (`file://`) works too, but the bot then thinks on the page instead of in a background worker.
+
+## Rules
+
+- **Full boards.** Every board is a standard 8×8 chess board. Pawns step one square (two from their starting rank) and promote to a queen. Castling and en passant work within a timeline.
+- **Every move makes a new board.** Old boards stay behind as history.
+- **Four axes.** Pieces other than pawns move along file, rank, turn (T) and timeline (L). Rooks move along one axis, bishops along exactly two in equal steps, queens and kings along any mix, knights two along one axis and one along another. One step in T is one full turn back.
+- **Fork the past.** Landing on the latest board of a timeline is free. Landing on a past board opens a new timeline and costs one rift charge; your opponent gains one back (Paradox Echo).
+- **The present.** The present is the earliest timeline tip. You must move on every board at the present, and may move on any other tip where it is your move.
+- **Rift charges.** White starts with 1, Black with 2, and nobody holds more than 2. You also gain one when you lose a knight, bishop, rook or queen.
+- **Winning.** Capture any enemy king on any timeline tip. Kings in the past can't be taken. If the present reaches turn 40, the most material across all tips wins.
+
+## Features
+
+- Play against Rift Bot on four levels (Easy, Normal, Hard, Expert), two players on one screen, or watch the bot play itself with a running commentary.
+- Grid, Vertical and 3D stacked views of the multiverse; in 3D you can hide the opponent's past boards.
+- Tap any piece, including your opponent's or one in the past, to preview where it can move.
+- Moves you haven't sent yet show as dashed draft boards, and any one of them can be taken back.
+
+## Files
+
+- `index.html` — the page: rendering, input and game flow.
+- `engine.js` — the rules engine and bot. It also runs as a Web Worker so the bot thinks off the main thread.

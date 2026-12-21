@@ -1,0 +1,1437 @@
+<meta charset="utf-8">
+<title>Chronorift</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Figtree:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+  /* Layout: the multiverse is one pannable canvas; a thin instrument strip rides on top, controls float at the edges. */
+  :root {
+    --void: #0b1022;
+    --void-2: #141b34;
+    --panel: rgba(17, 23, 45, 0.9);
+    --line: #2b3659;
+    --ink: #ece6d6;
+    --muted: #98a1bf;
+    --brass: #e3a948;
+    --tide: #6cc7d9;
+    --rift: #ab8cff;
+    --danger: #ff5c63;
+    --display: "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+    --body: "Figtree", "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+    color-scheme: dark;
+  }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; }
+  body { background: var(--void); color: var(--ink); font-family: var(--body); overflow: hidden; }
+  body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--void-2); }
+  button { font: inherit; color: inherit; }
+  button:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+
+  #app { height: 100%; display: grid; grid-template-rows: auto 1fr; }
+
+  .strip {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+    padding-block: 10px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    background: var(--void-2); border-bottom: 1px solid var(--line);
+    position: relative; z-index: 2;
+  }
+  .brand { font-family: var(--display); font-weight: 800; font-size: 26px; letter-spacing: 0.06em; line-height: 1; text-transform: uppercase; }
+  .brand span { color: var(--rift); }
+  .status { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; }
+  .status .turn { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .status .todo { color: var(--muted); font-size: 13px; }
+  .swatch { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--ink); flex: none; }
+  .swatch.w { background: #f3ecda; }
+  .swatch.b { background: #1b2033; }
+
+  .players { display: flex; gap: 8px; }
+  .player {
+    display: grid; grid-template-columns: auto auto; align-items: center; gap: 2px 10px;
+    padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 128px;
+    font-variant-numeric: tabular-nums;
+  }
+  .player.active { border-color: var(--brass); box-shadow: 0 0 0 1px var(--brass) inset; }
+  .player .name { font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  .player .score { font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; }
+  .pips { display: flex; gap: 4px; grid-column: 1 / -1; align-items: center; }
+  .pips i { width: 10px; height: 10px; transform: rotate(45deg); border: 1.5px solid var(--rift); }
+  .pips i.on { background: var(--rift); box-shadow: 0 0 8px var(--rift); }
+  .pips small { font-size: 11px; color: var(--muted); margin-left: 4px; letter-spacing: 0.04em; }
+
+  .actions { display: flex; gap: 8px; margin-left: auto; }
+  .btn {
+    border: 1px solid var(--line); background: transparent; border-radius: 8px;
+    padding: 8px 14px; font-weight: 600; font-size: 14px; cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--muted); }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .btn.primary { background: var(--brass); border-color: var(--brass); color: #1b1404; }
+  .btn.primary.warn { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .btn.primary.ready { animation: ready 1.6s ease-in-out infinite; }
+  @keyframes ready { 50% { box-shadow: 0 0 0 6px rgba(227, 169, 72, 0.25); } }
+
+  .stage { position: relative; min-height: 0; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas.dragging { cursor: grabbing; }
+
+  .hint {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    max-width: min(640px, calc(100% - 32px)); width: max-content;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 14px; font-size: 14px; line-height: 1.4; text-align: center; pointer-events: none;
+  }
+  .hint b { color: var(--brass); font-weight: 600; }
+  .hint .rift { color: var(--rift); }
+  .hint .danger { color: var(--danger); font-weight: 600; }
+
+  .commentary {
+    position: absolute; z-index: 1; display: flex; flex-direction: column; min-height: 0;
+    left: max(16px, env(safe-area-inset-left, 0px));
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    width: min(360px, calc(100% - 100px)); max-height: 42%;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .com-bar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .com-bar .btn { padding: 5px 10px; font-size: 13px; }
+  .com-bar #comToggle { margin-left: auto; }
+  .speed { display: flex; gap: 2px; }
+  .speed .btn { border: 0; color: var(--muted); }
+  .speed .btn[aria-pressed="true"] { background: var(--line); color: var(--ink); }
+  .commentary ol { list-style: none; margin: 0; padding: 8px 12px 10px; overflow-y: auto; display: grid; gap: 7px; font-size: 13px; line-height: 1.45; min-height: 0; }
+  .commentary li { display: grid; grid-template-columns: 12px 1fr; gap: 8px; align-items: start; }
+  .commentary li .swatch { margin-top: 4px; width: 10px; height: 10px; }
+  .commentary li.turn { color: var(--muted); font-size: 12px; letter-spacing: 0.03em; padding-top: 4px; }
+  .commentary li .why { color: var(--muted); }
+  .commentary li .rift { color: var(--rift); }
+  .commentary li .danger { color: var(--danger); font-weight: 600; }
+  .commentary.collapsed ol { display: none; }
+  .commentary.collapsed .com-bar { border-bottom: 0; }
+
+  .cam {
+    position: absolute; display: flex; flex-direction: column; gap: 6px;
+    right: max(16px, env(safe-area-inset-right, 0px));
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+  }
+  .cam .btn { background: var(--panel); padding: 6px 10px; min-width: 40px; }
+
+  .views {
+    position: absolute; top: 12px; left: max(16px, env(safe-area-inset-left, 0px)); z-index: 1;
+    display: flex; gap: 2px; padding: 3px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  }
+  .views .btn { border: 0; padding: 5px 11px; font-size: 13px; color: var(--muted); }
+  .views .btn[aria-pressed="true"] { background: var(--line); color: var(--ink); }
+  .views .toggle { border-left: 1px solid var(--line); border-radius: 0 6px 6px 0; margin-left: 4px; }
+  .views .toggle[aria-pressed="true"] { background: var(--rift); color: #141b34; }
+
+  .toasts {
+    position: absolute; top: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
+    right: max(16px, env(safe-area-inset-right, 0px)); pointer-events: none; max-width: calc(100% - 32px);
+  }
+  .toast {
+    background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--rift);
+    border-radius: 8px; padding: 8px 12px; font-size: 13px; animation: toast 3.6s ease forwards;
+  }
+  .toast.w { border-left-color: var(--brass); }
+  .toast.b { border-left-color: var(--tide); }
+  @keyframes toast { 0% { opacity: 0; transform: translateY(-6px); } 8%, 82% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+
+  .veil {
+    position: absolute; inset: 0; z-index: 5; display: grid; place-items: center;
+    background: rgba(8, 11, 24, 0.72); backdrop-filter: blur(3px);
+    padding-block: 16px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    overflow-y: auto;
+  }
+  .card {
+    width: min(560px, 100%); background: var(--void-2); border: 1px solid var(--line); border-radius: 14px;
+    padding: 26px 26px 22px; display: flex; flex-direction: column; gap: 16px;
+  }
+  .card h1, .card h2 { font-family: var(--display); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; line-height: 0.95; margin: 0; text-wrap: balance; }
+  .card h1 { font-size: 56px; }
+  .card h1 span { color: var(--rift); }
+  .card h2 { font-size: 34px; }
+  .card p { margin: 0; line-height: 1.55; color: var(--ink); }
+  .card .lede { color: var(--muted); font-size: 15px; }
+  .choices { display: grid; gap: 8px; }
+  .choice {
+    text-align: left; border: 1px solid var(--line); border-radius: 10px; background: transparent;
+    padding: 12px 14px; cursor: pointer; display: grid; gap: 2px;
+  }
+  .choice:hover { border-color: var(--brass); }
+  .level-pick { display: grid; gap: 6px; }
+  .level { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; }
+  .level-label { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 0 8px 0 6px; }
+  .level .btn { border: 0; padding: 6px 12px; font-size: 14px; color: var(--muted); }
+  .level .btn[aria-pressed="true"] { background: var(--brass); color: #1b1404; }
+  .level-note { margin: 0; color: var(--muted); font-size: 13px; min-height: 1.5em; }
+  .choice strong { font-size: 15px; }
+  .choice span { color: var(--muted); font-size: 13px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .link { background: none; border: 0; color: var(--brass); cursor: pointer; padding: 0; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+  .rules { max-width: 640px; width: min(640px, 100%); }
+  .rules ol { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 14px; counter-reset: rule; }
+  .rules li { display: grid; grid-template-columns: 26px 1fr; gap: 0 10px; line-height: 1.5; font-size: 14.5px; }
+  .rules li::before { counter-increment: rule; content: counter(rule); font-family: var(--mono); color: var(--rift); font-size: 13px; padding-top: 2px; }
+  .rules li strong { display: block; font-size: 15px; }
+  .rules .axes { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+  .rules .why { color: var(--muted); font-size: 13px; }
+  kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+
+  @media (max-width: 760px) {
+    .brand { font-size: 22px; }
+    .status { order: 3; flex-basis: 100%; }
+    .players { order: 4; flex: 1 1 100%; }
+    .player { flex: 1; min-width: 0; }
+    .card h1 { font-size: 44px; }
+    .card { padding: 20px 18px 18px; }
+    .btn { padding: 7px 11px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .btn.primary.ready, .toast { animation: none; }
+  }
+</style>
+
+<div id="app">
+  <header class="strip">
+    <div class="brand">Chrono<span>rift</span></div>
+    <div class="status">
+      <div class="turn"><i class="swatch w" id="turnSwatch"></i><span id="turnText">White to move</span></div>
+      <div class="todo" id="todoText">Move on the glowing board</div>
+    </div>
+    <div class="players">
+      <div class="player" id="pw">
+        <div class="name"><i class="swatch w"></i><span id="nameW">White</span></div>
+        <div class="score" id="scoreW">0</div>
+        <div class="pips" id="pipsW"></div>
+      </div>
+      <div class="player" id="pb">
+        <div class="name"><i class="swatch b"></i><span id="nameB">Black</span></div>
+        <div class="score" id="scoreB">0</div>
+        <div class="pips" id="pipsB"></div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="undoBtn" title="Undo last move this turn (Backspace)">Undo</button>
+      <button class="btn primary" id="submitBtn" title="End turn (Enter)">End turn</button>
+      <button class="btn" id="menuBtn">Menu</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <canvas id="cv" aria-label="Multiverse of chess boards"></canvas>
+    <div class="views" role="group" aria-label="Board view">
+      <button class="btn" data-view="grid" aria-pressed="true" title="Timelines in rows, time left to right (V)">Grid</button>
+      <button class="btn" data-view="column" aria-pressed="false" title="Timelines in columns, time top to bottom (V)">Vertical</button>
+      <button class="btn" data-view="stack" aria-pressed="false" title="Boards stacked through time (V)">3D</button>
+      <button class="btn toggle" id="hideOppBtn" aria-pressed="false" hidden title="Hide past boards where your opponent is to move (H)">Hide opponent boards</button>
+    </div>
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+    <div class="cam">
+      <button class="btn" id="zoomIn" aria-label="Zoom in">+</button>
+      <button class="btn" id="zoomOut" aria-label="Zoom out">−</button>
+      <button class="btn" id="presentBtn" title="Jump to the boards that need a move (Space)">Now</button>
+    </div>
+    <div class="hint" id="hint"></div>
+    <aside class="commentary" id="commentary" hidden aria-label="Commentary">
+      <div class="com-bar">
+        <button class="btn" id="pauseBtn">Pause</button>
+        <div class="speed" role="group" aria-label="Speed">
+          <button class="btn" data-speed="slow" aria-pressed="false">Slow</button>
+          <button class="btn" data-speed="normal" aria-pressed="true">Normal</button>
+          <button class="btn" data-speed="fast" aria-pressed="false">Fast</button>
+        </div>
+        <button class="btn" id="comToggle" aria-expanded="true">Hide</button>
+      </div>
+      <ol id="comList"></ol>
+    </aside>
+
+    <div class="veil" id="startVeil">
+      <div class="card">
+        <h1>Chrono<span>rift</span></h1>
+        <p class="lede">Chess across a branching multiverse. Pieces slide through files, ranks, turns and timelines. Reach into the past to fork a new timeline, but every timeline you open hands your opponent a fresh king to hunt and a rift charge to hunt yours.</p>
+        <div class="level-pick">
+          <div class="level" role="group" aria-label="Bot strength">
+            <span class="level-label">Bot strength</span>
+            <button class="btn" data-level="easy" aria-pressed="false">Easy</button>
+            <button class="btn" data-level="normal" aria-pressed="true">Normal</button>
+            <button class="btn" data-level="hard" aria-pressed="false">Hard</button>
+            <button class="btn" data-level="expert" aria-pressed="false">Expert</button>
+          </div>
+          <p class="level-note" id="levelNote"></p>
+        </div>
+        <div class="choices">
+          <button class="choice" data-mode="bot-w"><strong>Play White against Rift Bot</strong><span>You move first.</span></button>
+          <button class="choice" data-mode="bot-b"><strong>Play Black against Rift Bot</strong><span>You start with the extra rift charge.</span></button>
+          <button class="choice" data-mode="local"><strong>Two players, one screen</strong><span>Pass the device between turns.</span></button>
+          <button class="choice" data-mode="watch"><strong>Watch Rift Bot play itself</strong><span>Both sides are played by the bot, with a running commentary explaining each move.</span></button>
+        </div>
+        <div class="row"><button class="link" data-open="rules">How to play</button></div>
+      </div>
+    </div>
+
+    <div class="veil" id="rulesVeil" hidden>
+      <div class="card rules">
+        <h2>How to play</h2>
+        <ol>
+          <li><div><strong>Full boards, familiar pieces</strong>Each board is a full 8×8 chess board in the standard setup. Pawns step one square, or two from their starting rank, and promote to a queen. Castling and en passant work as usual within a timeline. Castling needs the king and rook unmoved on that timeline, and only attacks from that same board block it. En passant is only possible on the very next board.</div></li>
+          <li><div><strong>Every move makes a new board</strong>Moving on a board adds the next board to its timeline. Old boards stay behind as history. A light frame means White is to move on that board, a dark frame means Black.</div></li>
+          <li><div><strong>Four axes of movement</strong><span class="axes">file · rank · turn (T) · timeline (L)</span><br>Rooks move along one axis, bishops along exactly two in equal steps, queens and kings along any mix, knights two along one axis and one along another. One step in T is one full turn back. Pawns never leave their timeline.</div></li>
+          <li><div><strong>Fork the past</strong>Landing on the tip of a timeline is free. Landing on a board in the past opens a new timeline from that moment, and costs <b>1 rift charge</b>. Your opponent gets 1 charge back (Paradox Echo).</div></li>
+          <li><div><strong>The present</strong>The present is the earliest timeline tip. You must move on every board at the present (they glow), and you may move on any other tip where it is your move. Then end your turn.</div></li>
+          <li><div><strong>Rift charges</strong>White starts with 1, Black with 2. You hold at most 2. You gain one when your opponent opens a timeline, and one whenever you lose a knight, bishop, rook or queen.</div></li>
+          <li><div><strong>Take a king, win the game</strong>Capture any enemy king on any timeline tip and you win on the spot. Kings in the past can't be taken. A red ring warns you when a king of yours can be captured if you end the turn. If the present reaches turn 40, the most material across all tips wins.</div></li>
+        </ol>
+        <p class="why">Why it stays fair: Black's extra charge offsets White's first move. Paradox Echo makes every fork a trade, so nobody can flood the board with timelines. Losing pieces refills your charges, so the side that's behind always has a way to strike back through time.</p>
+        <p class="why">Controls: tap a piece, then a highlighted square on any board. Tap any other piece, the opponent's or one in the past, to preview where it could go. Moves you haven't sent yet sit on dashed draft boards; tap ↺ on one to take back just that move. Switch between Grid, Vertical and 3D views at the top left; in 3D you can hide the opponent's past boards to see how your own pieces line up through time. Drag to pan, scroll or pinch to zoom. <kbd>Enter</kbd> ends the turn, <kbd>Backspace</kbd> takes back your last move, <kbd>Space</kbd> jumps to the present, <kbd>V</kbd> changes the view, <kbd>H</kbd> hides the opponent's boards in 3D.</p>
+        <div class="row"><button class="btn primary" data-close="rulesVeil">Got it</button></div>
+      </div>
+    </div>
+
+    <div class="veil" id="overVeil" hidden>
+      <div class="card">
+        <h2 id="overTitle">White wins</h2>
+        <p id="overText"></p>
+        <div class="row">
+          <button class="btn primary" id="againBtn">New game</button>
+          <button class="btn" data-close="overVeil">Look at the board</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="engine.js"></script>
+<script>
+(() => {
+  'use strict';
+  const R = window.Rift;
+  const $ = id => document.getElementById(id);
+
+  // Board-local geometry: u runs along the files, v runs down from the far rank, both 0..BW.
+  const N = R.SIZE, FILES = 'abcdefgh'.slice(0, N);
+  const SQ = 24, PAD = 7, BW = SQ * N + PAD * 2, LABEL = 24;
+  const ZMIN = 0.12, ZMAX = 3.2;
+  const LIFT = SQ * 0.22; // how far pieces stand up off a board lying flat in the 3D view
+
+  // Each view places board (l, h) in world space with an affine frame [a, b, c, d, e, f]:
+  // world = (a·u + c·v + e, b·u + d·v + f). `time` is the on-screen direction later boards go.
+  const VIEWS = {
+    grid: { time: [1, 0], frame: (l, h) => [1, 0, 0, 1, h * (BW + 46), -l * (BW + LABEL + 36)] },
+    column: { time: [0, 1], frame: (l, h) => [1, 0, 0, 1, l * (BW + 70), h * (BW + LABEL + 34)] },
+    // Boards lie flat and stack upward, so turns become height and timelines stand side by side.
+    stack: { time: [0, -1], depth: true, frame: (l, h) => [1, 0, -0.55, 0.42, l * BW * 1.8, -stackLayer(h) * BW * 0.62] },
+  };
+  let viewKey = 'grid';
+  try { const v = localStorage.getItem('chronorift-view'); if (VIEWS[v]) viewKey = v; } catch (e) { /* storage blocked */ }
+  const view = () => VIEWS[viewKey];
+
+  // 3D option: drop past boards where the opponent is to move. Every time-travel move lands on a board
+  // where its own side is to move, so what's left shows how your pieces relate across time.
+  let hideOpp = false;
+  try { hideOpp = localStorage.getItem('chronorift-hide-opp') === '1'; } catch (e) { /* storage blocked */ }
+  const perspective = () => (botColor() ? R.other(botColor()) : state.turn.color);
+  const hiding = () => hideOpp && !!view().depth;
+  // With the opponent's boards hidden, your boards close up into consecutive layers; an opponent board
+  // still shown at a timeline's tip takes the next layer up, where nothing else in that timeline sits.
+  function stackLayer(h) {
+    if (!hideOpp) return h;
+    return Math.ceil((h - (perspective() === 'w' ? 0 : 1)) / 2);
+  }
+  function visible(l, h) {
+    if (!hiding()) return true;
+    const t = state.timelines[l];
+    return !!t && (h === R.lastH(t) || R.colorAt(h) === perspective());
+  }
+  const frameOf = (l, h) => view().frame(l, h);
+  const apply = (m, u, v) => [m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]];
+  const sqLocal = sq => [PAD + ((sq % N) + 0.5) * SQ, PAD + (N - 1 - ((sq / N) | 0) + 0.5) * SQ];
+  const sqCenter = (l, h, sq) => apply(frameOf(l, h), ...sqLocal(sq));
+  const boardCenter = (l, h) => apply(frameOf(l, h), BW / 2, BW / 2);
+
+  function boardBox(l, h, withLabel) {
+    const m = frameOf(l, h);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [u, v] of [[0, 0], [BW, 0], [0, BW], [BW, BW]]) {
+      const [x, y] = apply(m, u, v);
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    if (withLabel) y0 -= LABEL;
+    return [x0, y0, x1, y1];
+  }
+  // Labels and buttons sit just above a board's far edge, upright in every view.
+  const aboveEdge = (l, h, u, lift) => { const [x, y] = apply(frameOf(l, h), u, 0); return [x, y - lift]; };
+  const badgeAt = (l, h) => aboveEdge(l, h, BW - 26, 12);
+
+  function nameAt(l, h) {
+    const [x0, y0, x1, y1] = boardBox(l, h, true);
+    if (viewKey === 'grid') return [x0 - 14, (y0 + LABEL + y1) / 2, 'right'];
+    if (viewKey === 'column') return [(x0 + x1) / 2, y0 - 20, 'center'];
+    return [(x0 + x1) / 2, y1 + 30, 'center'];
+  }
+
+  const lName = l => (l === 0 ? 'L0' : l > 0 ? 'L+' + l : 'L−' + -l);
+  const sqName = sq => FILES[sq % N] + (((sq / N) | 0) + 1);
+  const PIECE = { K: 'King', Q: 'Queen', R: 'Rook', B: 'Bishop', N: 'Knight', P: 'Pawn' };
+  const GLYPH = { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟︎' };
+  const SIDE = { w: 'White', b: 'Black' };
+  const COLOR = {
+    sqLight: '#d8d1bd', sqDark: '#7e89a6', frameW: '#efe7d2', frameB: '#232a45',
+    brass: '#e3a948', tide: '#6cc7d9', rift: '#ab8cff', danger: '#ff5c63', ink: '#ece6d6', muted: '#98a1bf', panel: '#141b34',
+  };
+  const moverColor = c => (c === 'w' ? COLOR.brass : COLOR.tide);
+  const MONO = '"JetBrains Mono", ui-monospace, Menlo, monospace';
+
+  const cv = $('cv');
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  let state = R.newGame();
+  let mode = null;            // 'bot-w' | 'bot-b' | 'local' | null before the first game
+  let turnStart = null;       // the position when the current human turn began, replayed for undo
+  let selected = null;        // { l, h, sq, piece, moves, preview }
+  let hover = null;
+  let busy = false;
+  let threats = [], chances = [];
+  let confirmHang = false;
+  const cam = { x: 0, y: 0, z: 1, target: null };
+  let camTouched = false;
+
+  const botColor = () => (mode === 'bot-w' ? 'b' : mode === 'bot-b' ? 'w' : null);
+  const isBot = c => mode === 'watch' || botColor() === c;
+  const humanTurn = () => mode && !state.winner && !isBot(state.turn.color);
+  const LEVEL_NAME = { easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert' };
+  const LEVEL_NOTE = {
+    easy: 'Plays loosely and sometimes makes a random move. Good for learning the rules.',
+    normal: 'Plays the best-looking move on each board, thinking one move ahead.',
+    hard: 'Tries several plans every turn and checks your best reply to each. Thinks for about a second.',
+    expert: 'Also plays out its own next turn before choosing. Thinks for up to about five seconds.',
+  };
+  let level = 'normal';
+  try { const v = localStorage.getItem('chronorift-level'); if (LEVEL_NAME[v]) level = v; } catch (e) { /* storage blocked */ }
+  const botName = c => (mode === 'watch' ? `${SIDE[c]} bot` : `Rift Bot (${LEVEL_NAME[level]})`);
+  const canEdit = () => humanTurn() && !busy;
+
+  // ---------- canvas sizing & camera ----------
+  function resize() {
+    const r = cv.getBoundingClientRect();
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = r.width; H = r.height;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    // Keep the required boards framed while the viewport settles, until the player takes the camera.
+    if (mode && !camTouched) focusPresent(false);
+  }
+  const toWorld = (sx, sy) => [(sx - W / 2) / cam.z + cam.x, (sy - H / 2) / cam.z + cam.y];
+  const comfortZoom = () => Math.min(ZMAX, Math.max(0.5, Math.min(W * 0.62, H * 0.62, 420) / BW));
+
+  function focusBoards(list, keepZoom) {
+    if (!list.length || !W) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const { l, h } of list) {
+      const b = boardBox(l, h, true);
+      x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]);
+    }
+    const fit = Math.min((W - 80) / (x1 - x0), (H - 150) / (y1 - y0));
+    let z = Math.min(fit, keepZoom ? Math.max(cam.z, 0.5) : comfortZoom());
+    z = Math.max(ZMIN, Math.min(ZMAX, z));
+    cam.target = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 + 20 / z, z };
+    camTouched = false;
+  }
+
+  function focusPresent(keepZoom) {
+    const list = [];
+    const todo = R.pending(state);
+    const ls = todo.length ? todo : [...state.turn.mandatory];
+    for (const l of ls) {
+      const t = state.timelines[l];
+      const h = R.lastH(t);
+      list.push({ l, h });
+      const back = hiding() ? h - 2 : h - 1;
+      if (back >= t.start) list.push({ l, h: back });
+    }
+    focusBoards(list, keepZoom);
+  }
+
+  function centerOnStart() {
+    [cam.x, cam.y] = boardCenter(0, 0);
+    cam.z = comfortZoom();
+    cam.target = null;
+  }
+
+  function zoomAt(sx, sy, f) {
+    cam.target = null; camTouched = true;
+    const [wx, wy] = toWorld(sx, sy);
+    cam.z = Math.max(ZMIN, Math.min(ZMAX, cam.z * f));
+    const [ax, ay] = toWorld(sx, sy);
+    cam.x += wx - ax; cam.y += wy - ay;
+  }
+
+  function syncViewButtons() {
+    document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === viewKey)));
+    $('hideOppBtn').hidden = !view().depth;
+    $('hideOppBtn').setAttribute('aria-pressed', String(hideOpp));
+  }
+
+  function setHideOpp(on) {
+    hideOpp = on;
+    try { localStorage.setItem('chronorift-hide-opp', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
+    if (selected && !visible(selected.l, selected.h)) selected = null;
+    setView(viewKey);
+    if (on && mode) toast(`Showing only boards where ${SIDE[perspective()]} moves. Time travel always lands on these.`, perspective());
+  }
+
+  function setView(k) {
+    if (!VIEWS[k]) return;
+    viewKey = k;
+    try { localStorage.setItem('chronorift-view', k); } catch (e) { /* storage blocked */ }
+    syncViewButtons();
+    hover = null;
+    if (!mode) return centerOnStart();
+    focusPresent(false);
+    if (cam.target) { Object.assign(cam, cam.target); cam.target = null; }
+  }
+
+  // ---------- drawing ----------
+  const stars = Array.from({ length: 140 }, () => [Math.random(), Math.random(), Math.random() * 1.2 + 0.3, Math.random()]);
+
+  function rrect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  // Draw in a board's own coordinates, so marks lie flat on it in every view.
+  function onBoard(l, h, fn) {
+    ctx.save();
+    ctx.transform(...frameOf(l, h));
+    fn();
+    ctx.restore();
+  }
+
+  function arrow(x0, y0, x1, y1, color, width, bend) {
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const dx = x1 - x0, dy = y1 - y0;
+    const len = Math.hypot(dx, dy) || 1;
+    const cx = mx - (dy / len) * len * bend, cy = my + (dx / len) * len * bend;
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, x1, y1); ctx.stroke();
+    const a = Math.atan2(y1 - cy, x1 - cx), s = width * 3.4;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 - s * Math.cos(a - 0.45), y1 - s * Math.sin(a - 0.45));
+    ctx.lineTo(x1 - s * Math.cos(a + 0.45), y1 - s * Math.sin(a + 0.45));
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawPiece(p, cx, cy, size, detailed) {
+    if (!detailed) {
+      ctx.fillStyle = p[0] === 'w' ? '#fbf7ec' : '#1a1e2e';
+      ctx.beginPath(); ctx.arc(cx, cy, size * (p[1] === 'P' ? 0.2 : 0.32), 0, Math.PI * 2); ctx.fill();
+      return;
+    }
+    ctx.font = `${size * 0.84}px "DejaVu Sans", "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const g = GLYPH[p[1]], y = cy + size * 0.04;
+    ctx.lineJoin = 'round';
+    if (p[0] === 'w') {
+      ctx.lineWidth = size * 0.09; ctx.strokeStyle = '#151827'; ctx.strokeText(g, cx, y);
+      ctx.fillStyle = '#fbf7ec'; ctx.fillText(g, cx, y);
+    } else {
+      ctx.lineWidth = size * 0.07; ctx.strokeStyle = '#d9d2c0'; ctx.strokeText(g, cx, y);
+      ctx.fillStyle = '#191d2c'; ctx.fillText(g, cx, y);
+    }
+  }
+
+  // Boards created by moves this turn that haven't been sent yet, keyed "l:h".
+  function buildDrafts() {
+    const drafts = new Map();
+    state.thisTurn.forEach((m, i) => {
+      drafts.set(m.from.l + ':' + (m.from.h + 1), { i, color: m.color });
+      if (m.travel) drafts.set((m.branch ? m.newL : m.to.l) + ':' + (m.to.h + 1), { i, color: m.color });
+    });
+    return drafts;
+  }
+
+  function boardList() {
+    const out = [];
+    for (const l of R.timelineIds(state)) {
+      const t = state.timelines[l];
+      for (let h = t.start; h <= R.lastH(t); h++) if (visible(l, h)) out.push({ l, h, t });
+    }
+    // Stacked boards paint from the top down so nearer boards and their pieces land in front.
+    if (view().depth) out.sort((a, b) => b.h - a.h || a.l - b.l);
+    return out;
+  }
+
+  function drawBoard(l, h, b, t, marks, drafts) {
+    const isTip = h === R.lastH(t);
+    const toMove = R.colorAt(h);
+    const detailed = BW * cam.z > 70;
+    const mk = marks.get(l + ':' + h);
+    const draft = drafts.get(l + ':' + h);
+    const depth = view().depth;
+
+    ctx.globalAlpha = isTip ? 1 : 0.62;
+    onBoard(l, h, () => {
+      rrect(0, 0, BW, BW, 6);
+      ctx.fillStyle = toMove === 'w' ? COLOR.frameW : COLOR.frameB; ctx.fill();
+      if (toMove === 'b') { ctx.lineWidth = 1.5; ctx.strokeStyle = '#4a5682'; ctx.stroke(); }
+      for (let sq = 0; sq < N * N; sq++) {
+        const fx = sq % N, fy = (sq / N) | 0;
+        const sx = PAD + fx * SQ, sy = PAD + (N - 1 - fy) * SQ;
+        ctx.fillStyle = (fx + fy) % 2 ? COLOR.sqLight : COLOR.sqDark;
+        ctx.fillRect(sx, sy, SQ, SQ);
+        const tint = mk && mk.tint[sq];
+        if (tint) { ctx.fillStyle = tint; ctx.fillRect(sx, sy, SQ, SQ); }
+      }
+      if (detailed && cam.z > 0.75 && !depth) {
+        ctx.font = `500 ${SQ * 0.24}px ${MONO}`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = 'rgba(20,24,40,0.55)';
+        for (let f = 0; f < N; f++) ctx.fillText(FILES[f], PAD + f * SQ + 2, PAD + N * SQ - 2);
+      }
+      if (draft) {
+        // Unsent boards get a dashed outline in the mover's color.
+        rrect(-4, -4, BW + 8, BW + 8, 9);
+        ctx.setLineDash([7, 5]); ctx.lineWidth = 2.5; ctx.strokeStyle = moverColor(draft.color); ctx.stroke(); ctx.setLineDash([]);
+      }
+    });
+
+    const m = frameOf(l, h);
+    for (let fy = N - 1; fy >= 0; fy--) {
+      for (let fx = 0; fx < N; fx++) {
+        const p = b[fy * N + fx];
+        if (!p) continue;
+        const [cx, cy] = apply(m, ...sqLocal(fy * N + fx));
+        drawPiece(p, cx, depth ? cy - LIFT : cy, depth ? SQ * 0.95 : SQ, detailed);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    if (detailed) {
+      const [lx, ly] = aboveEdge(l, h, 2, 8);
+      const label = `${lName(l)} · T${R.turnOf(h)}`;
+      ctx.font = `500 10px ${MONO}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = isTip ? COLOR.ink : COLOR.muted;
+      ctx.fillText(label, lx, ly);
+      if (draft) {
+        const x = lx + ctx.measureText(label).width + 7;
+        ctx.font = `600 8px ${MONO}`;
+        const w = ctx.measureText('DRAFT').width + 8;
+        rrect(x, ly - 9, w, 12, 3);
+        ctx.fillStyle = moverColor(draft.color); ctx.fill();
+        ctx.fillStyle = '#141b34'; ctx.fillText('DRAFT', x + 4, ly - 0.5);
+      }
+      // Who moves next on this board.
+      const [dx, dy] = aboveEdge(l, h, BW - 7, 11.5);
+      ctx.beginPath(); ctx.arc(dx, dy, 4, 0, Math.PI * 2);
+      ctx.fillStyle = toMove === 'w' ? '#f3ecda' : '#1b2033'; ctx.fill();
+      ctx.lineWidth = 1.2; ctx.strokeStyle = COLOR.ink; ctx.stroke();
+    }
+  }
+
+  function buildMarks() {
+    const marks = new Map();
+    const get = (l, h) => {
+      const k = l + ':' + h;
+      if (!marks.has(k)) marks.set(k, { tint: [] });
+      return marks.get(k);
+    };
+    const tintMove = (m, alpha) => {
+      const c = m.color === 'w' ? `rgba(227,169,72,${alpha})` : `rgba(108,199,217,${alpha})`;
+      get(m.from.l, m.from.h).tint[m.from.sq] = c;
+      get(m.from.l, m.from.h + 1).tint[m.from.sq] = c;
+      const arriveL = m.branch ? m.newL : m.to.l;
+      get(arriveL, m.to.h + 1).tint[m.to.sq] = c;
+    };
+    for (const m of state.lastTurn) tintMove(m, 0.42);
+    for (const m of state.thisTurn) tintMove(m, 0.55);
+    if (selected) get(selected.l, selected.h).tint[selected.sq] = selected.preview ? 'rgba(236,230,214,0.5)' : 'rgba(227,169,72,0.75)';
+    return marks;
+  }
+
+  function draw(now) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#0b1022';
+    ctx.fillRect(0, 0, W, H);
+    for (const [sx, sy, r, tw] of stars) {
+      const px = ((sx * W - cam.x * cam.z * 0.05) % W + W) % W;
+      const py = ((sy * H - cam.y * cam.z * 0.05) % H + H) % H;
+      ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(now / 900 + tw * 9));
+      ctx.fillStyle = '#c9d2f0';
+      ctx.fillRect(px, py, r, r);
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.setTransform(DPR * cam.z, 0, 0, DPR * cam.z, DPR * (W / 2 - cam.x * cam.z), DPR * (H / 2 - cam.y * cam.z));
+    const [vx0, vy0] = toWorld(0, 0), [vx1, vy1] = toWorld(W, H);
+    const pulse = 0.5 + 0.5 * Math.sin(now / 320);
+    const px = 1 / cam.z;
+    const [tx, ty] = view().time;
+
+    // The present: a band across the earliest moment still in play.
+    const P = state.turn.present;
+    if (mode) {
+      const box = boardBox(0, P, true);
+      ctx.fillStyle = state.turn.color === 'w' ? 'rgba(227,169,72,0.07)' : 'rgba(108,199,217,0.07)';
+      ctx.strokeStyle = state.turn.color === 'w' ? 'rgba(227,169,72,0.5)' : 'rgba(108,199,217,0.5)';
+      ctx.setLineDash([6 * px, 6 * px]); ctx.lineWidth = px;
+      ctx.beginPath();
+      if (tx) {
+        const a = box[0] - 12, b = box[2] + 12;
+        ctx.fillRect(a, vy0, b - a, vy1 - vy0);
+        ctx.moveTo(a, vy0); ctx.lineTo(a, vy1); ctx.moveTo(b, vy0); ctx.lineTo(b, vy1);
+      } else {
+        const a = box[1] - 8, b = box[3] + 14;
+        ctx.fillRect(vx0, a, vx1 - vx0, b - a);
+        ctx.moveTo(vx0, a); ctx.lineTo(vx1, a); ctx.moveTo(vx0, b); ctx.lineTo(vx1, b);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const ids = R.timelineIds(state);
+    // Timeline spines and fork connectors.
+    for (const l of ids) {
+      const t = state.timelines[l];
+      const [x0, y0] = boardCenter(l, t.start), [x1, y1] = boardCenter(l, R.lastH(t));
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = t.creator === 'w' ? 'rgba(227,169,72,0.22)' : t.creator === 'b' ? 'rgba(108,199,217,0.22)' : 'rgba(152,161,191,0.2)';
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      if (t.parent) {
+        const [px0, py0] = boardCenter(t.parent.l, t.parent.h);
+        const k = BW * 0.45;
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(171,140,255,0.75)'; ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.moveTo(px0, py0); ctx.bezierCurveTo(px0 + tx * k, py0 + ty * k, x0 - tx * k, y0 - ty * k, x0, y0); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (cam.z * BW > 40) {
+        const [nx, ny, align] = nameAt(l, t.start);
+        ctx.font = `800 ${Math.max(26, 12 * px)}px "Big Shoulders Display", Impact, sans-serif`;
+        ctx.textAlign = align; ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(236,230,214,0.35)';
+        ctx.fillText(lName(l), nx, ny);
+      }
+    }
+
+    // Boards (only what's on screen).
+    const marks = buildMarks();
+    const drafts = buildDrafts();
+    const lift = view().depth ? SQ : 0;
+    for (const { l, h, t } of boardList()) {
+      const [x0, y0, x1, y1] = boardBox(l, h, true);
+      if (x1 < vx0 || x0 > vx1 || y1 < vy0 || y0 - lift > vy1) continue;
+      drawBoard(l, h, t.boards[h - t.start], t, marks, drafts);
+    }
+
+    // Board rings: required boards pulse, optional ones get a dashed outline.
+    if (mode && !state.winner) {
+      const todo = new Set(R.pending(state));
+      const mine = moverColor(state.turn.color);
+      for (const l of ids) {
+        if (!R.canMoveOn(state, l)) continue;
+        onBoard(l, R.lastH(state.timelines[l]), () => {
+          rrect(-5, -5, BW + 10, BW + 10, 9);
+          if (todo.has(l)) {
+            ctx.lineWidth = 3 + 2 * pulse; ctx.strokeStyle = mine; ctx.globalAlpha = 0.55 + 0.45 * pulse; ctx.stroke(); ctx.globalAlpha = 1;
+          } else {
+            ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.strokeStyle = mine; ctx.stroke(); ctx.setLineDash([]);
+          }
+        });
+      }
+    }
+
+    // Travel arrows for last turn and this turn.
+    for (const [list, alpha] of [[state.lastTurn, 0.55], [state.thisTurn, 0.95]]) {
+      for (const m of list) {
+        if (!m.travel || !visible(m.from.l, m.from.h) || !visible(m.branch ? m.newL : m.to.l, m.to.h + 1)) continue;
+        const [x0, y0] = sqCenter(m.from.l, m.from.h, m.from.sq);
+        const [x1, y1] = sqCenter(m.branch ? m.newL : m.to.l, m.to.h + 1, m.to.sq);
+        ctx.globalAlpha = alpha;
+        if (list === state.thisTurn) ctx.setLineDash([9, 5]);
+        arrow(x0, y0, x1, y1, m.branch ? COLOR.rift : moverColor(m.color), 3.2, 0.18);
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // King danger and king chances.
+    for (const m of threats) {
+      if (!visible(m.from.l, m.from.h) || !visible(m.to.l, m.to.h)) continue;
+      const [ax, ay] = sqCenter(m.from.l, m.from.h, m.from.sq);
+      const [kx, ky] = sqCenter(m.to.l, m.to.h, m.to.sq);
+      ctx.globalAlpha = 0.85;
+      arrow(ax, ay, kx, ky, COLOR.danger, 2.2, m.travel ? 0.15 : 0);
+      ctx.globalAlpha = 1;
+      onBoard(m.to.l, m.to.h, () => {
+        const [cx, cy] = sqLocal(m.to.sq);
+        ctx.lineWidth = 2.5 + 1.5 * pulse; ctx.strokeStyle = COLOR.danger;
+        ctx.beginPath(); ctx.arc(cx, cy, SQ * 0.55, 0, Math.PI * 2); ctx.stroke();
+      });
+    }
+    for (const m of chances) {
+      if (!visible(m.to.l, m.to.h)) continue;
+      onBoard(m.to.l, m.to.h, () => {
+        const [cx, cy] = sqLocal(m.to.sq);
+        ctx.lineWidth = 2 + 2 * pulse; ctx.strokeStyle = COLOR.brass; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.arc(cx, cy, SQ * 0.58, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      });
+    }
+
+    // Targets for the selected piece: solid for your moves, hollow for previews of any other piece.
+    if (selected) {
+      const side = moverColor(selected.piece[0]);
+      if (view().depth) {
+        // In 3D, arrows show the jumps between layers that dots alone make hard to follow.
+        // The hovered target's arrow is drawn last and brightest.
+        const [fx, fy] = sqCenter(selected.l, selected.h, selected.sq);
+        const isHov = m => hover && hover.l === m.to.l && hover.h === m.to.h && hover.sq === m.to.sq;
+        const ordered = [...selected.moves].sort((a, b) => isHov(a) - isHov(b));
+        for (const m of ordered) {
+          if (!visible(m.to.l, m.to.h)) continue;
+          const [tx1, ty1] = sqCenter(m.to.l, m.to.h, m.to.sq);
+          const hov = isHov(m);
+          ctx.globalAlpha = hov ? 1 : hover && hover.sq != null ? 0.3 : 0.6;
+          arrow(fx, fy - LIFT, tx1, ty1, m.branch ? COLOR.rift : side, hov ? 3 : m.travel ? 1.8 : 1.3, m.travel ? 0.22 : 0);
+        }
+        ctx.globalAlpha = 1;
+      }
+      for (const m of selected.moves) {
+        if (!visible(m.to.l, m.to.h)) continue;
+        const hov = hover && hover.l === m.to.l && hover.h === m.to.h && hover.sq === m.to.sq;
+        onBoard(m.to.l, m.to.h, () => {
+          const [cx, cy] = sqLocal(m.to.sq);
+          if (selected.preview) {
+            ctx.strokeStyle = m.branch ? COLOR.rift : side;
+            ctx.lineWidth = hov ? 3 : 2;
+            if (m.branch) ctx.setLineDash([3, 3]);
+            ctx.beginPath(); ctx.arc(cx, cy, SQ * (m.captured ? 0.44 : 0.2), 0, Math.PI * 2); ctx.stroke();
+            ctx.setLineDash([]);
+            return;
+          }
+          const col = m.branch ? COLOR.rift : COLOR.brass;
+          ctx.fillStyle = col; ctx.strokeStyle = col;
+          if (m.captured) {
+            ctx.lineWidth = hov ? 4 : 3;
+            ctx.beginPath(); ctx.arc(cx, cy, SQ * 0.44, 0, Math.PI * 2); ctx.stroke();
+          } else {
+            ctx.beginPath(); ctx.arc(cx, cy, SQ * (hov ? 0.22 : 0.16), 0, Math.PI * 2); ctx.fill();
+          }
+          if (m.branch) {
+            ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(cx, cy, SQ * 0.3, 0, Math.PI * 2); ctx.stroke();
+          }
+        });
+      }
+    }
+    if (hover && hover.sq != null) {
+      onBoard(hover.l, hover.h, () => {
+        const x = PAD + (hover.sq % N) * SQ, y = PAD + (N - 1 - ((hover.sq / N) | 0)) * SQ;
+        ctx.lineWidth = 2 * px + 0.5; ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.strokeRect(x + 1, y + 1, SQ - 2, SQ - 2);
+      });
+    }
+
+    // Take-back buttons on draft boards.
+    if (canEdit() && BW * cam.z > 70) {
+      for (const [key, d] of drafts) {
+        const [l, h] = key.split(':').map(Number);
+        const [bx, by] = badgeAt(l, h);
+        const hot = hover && hover.undo === d.i;
+        ctx.beginPath(); ctx.arc(bx, by, 8, 0, Math.PI * 2);
+        ctx.fillStyle = hot ? moverColor(d.color) : COLOR.panel; ctx.fill();
+        ctx.lineWidth = 1.5; ctx.strokeStyle = moverColor(d.color); ctx.stroke();
+        ctx.font = `600 11px "DejaVu Sans", "Segoe UI Symbol", sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = hot ? COLOR.panel : moverColor(d.color);
+        ctx.fillText('↺', bx, by + 0.5);
+      }
+    }
+  }
+
+  function frame(now) {
+    if (cam.target) {
+      const k = 0.16;
+      cam.x += (cam.target.x - cam.x) * k;
+      cam.y += (cam.target.y - cam.y) * k;
+      cam.z += (cam.target.z - cam.z) * k;
+      if (Math.abs(cam.target.x - cam.x) < 0.5 && Math.abs(cam.target.y - cam.y) < 0.5 && Math.abs(cam.target.z - cam.z) < 0.002) cam.target = null;
+    }
+    draw(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- HUD ----------
+  function pips(el, n) {
+    el.innerHTML = '';
+    for (let i = 0; i < R.RULES.maxCharges; i++) {
+      const p = document.createElement('i');
+      if (i < n) p.className = 'on';
+      el.appendChild(p);
+    }
+    const s = document.createElement('small');
+    s.textContent = n === 1 ? '1 rift charge' : `${n} rift charges`;
+    el.appendChild(s);
+  }
+
+  function renderHud() {
+    const c = state.turn.color;
+    const todo = R.pending(state).filter(l => R.hasAnyMove(state, l));
+    const optional = R.timelineIds(state).filter(l => R.canMoveOn(state, l) && !R.pending(state).includes(l));
+    const sc = R.score(state);
+    const nTl = R.timelineIds(state).length;
+
+    $('turnSwatch').className = 'swatch ' + c;
+    if (state.winner) {
+      $('turnText').textContent = state.winner === 'draw' ? 'Draw' : `${SIDE[state.winner]} wins`;
+      $('todoText').textContent = `${nTl} timeline${nTl > 1 ? 's' : ''} · turn ${R.turnOf(state.turn.present)}`;
+    } else {
+      const who = isBot(c) ? botName(c) : SIDE[c];
+      $('turnText').textContent = `${who} to move · turn ${R.turnOf(state.turn.present)}`;
+      let todoText;
+      if (isBot(c)) todoText = paused ? 'Paused' : 'Thinking through the timelines…';
+      else if (todo.length) todoText = `${todo.length} board${todo.length > 1 ? 's' : ''} need${todo.length > 1 ? '' : 's'} a move`;
+      else todoText = optional.length ? 'Ready. Optional boards are outlined.' : 'Ready to end your turn';
+      $('todoText').textContent = `${todoText} · ${nTl} timeline${nTl > 1 ? 's' : ''}`;
+    }
+
+    $('nameW').textContent = isBot('w') && mode ? botName('w') : mode && botColor() ? 'You' : 'White';
+    $('nameB').textContent = isBot('b') && mode ? botName('b') : mode && botColor() ? 'You' : 'Black';
+    $('scoreW').textContent = sc.w + ' pts';
+    $('scoreB').textContent = sc.b + ' pts';
+    $('pw').classList.toggle('active', !state.winner && c === 'w');
+    $('pb').classList.toggle('active', !state.winner && c === 'b');
+    pips($('pipsW'), state.charges.w);
+    pips($('pipsB'), state.charges.b);
+
+    const mine = canEdit();
+    $('undoBtn').hidden = $('submitBtn').hidden = mode === 'watch';
+    $('undoBtn').disabled = !mine || !turnStart || !state.thisTurn.length;
+    const can = mine && R.canSubmit(state);
+    const sb = $('submitBtn');
+    sb.disabled = !can;
+    sb.classList.toggle('ready', can && !optional.length && !threats.length);
+    sb.classList.toggle('warn', confirmHang);
+    sb.textContent = confirmHang ? 'King hangs. End anyway?' : 'End turn';
+  }
+
+  function describeMove(m, preview) {
+    const where = `${lName(m.to.l)} T${R.turnOf(m.to.h)} ${sqName(m.to.sq)}`;
+    let txt = preview
+      ? `${SIDE[m.piece[0]]}'s ${PIECE[m.piece[1]].toLowerCase()} could go to <b>${where}</b>`
+      : `${PIECE[m.piece[1]]} to <b>${where}</b>`;
+    if (m.castle) txt = `${preview ? 'Could castle' : 'King castles'} ${m.castle.rookFrom < m.from.sq ? 'queenside' : 'kingside'} to <b>${where}</b>`;
+    if (m.captured) txt += `, taking ${SIDE[m.captured[0]]}'s ${PIECE[m.captured[1]].toLowerCase()}${m.epSq != null ? ' en passant' : ''}`;
+    if (m.branch) txt += preview ? '. <span class="rift">That would fork a new timeline.</span>' : '. <span class="rift">Opens a new timeline, costs 1 rift charge.</span>';
+    return txt;
+  }
+
+  function describePiece(s) {
+    const n = s.moves.length;
+    const travel = s.moves.filter(m => m.travel).length;
+    const forks = s.moves.filter(m => m.branch).length;
+    let txt = s.preview
+      ? `Preview of <b>${SIDE[s.piece[0]]}'s ${PIECE[s.piece[1]].toLowerCase()}</b> on ${lName(s.l)} T${R.turnOf(s.h)} ${sqName(s.sq)}: ${n} move${n === 1 ? '' : 's'}`
+      : `<b>${PIECE[s.piece[1]]}</b> on ${sqName(s.sq)}: ${n} move${n === 1 ? '' : 's'}`;
+    if (travel) txt += `, ${travel} through time`;
+    if (forks) txt += `, <span class="rift">${forks} fork the past</span>`;
+    if (!n) txt += s.preview ? '. It has no moves from there.' : '. It is stuck.';
+    return txt;
+  }
+
+  function updateHint() {
+    const el = $('hint');
+    if (!mode) { el.hidden = true; return; }
+    el.hidden = false;
+    if (hover && hover.undo != null) {
+      const m = state.thisTurn[hover.undo];
+      el.innerHTML = m ? `Take back the <b>${PIECE[m.piece[1]].toLowerCase()}</b> move on ${lName(m.from.l)} T${R.turnOf(m.from.h)}` : '';
+      return;
+    }
+    if (selected) {
+      const m = hover && selected.moves.find(m => m.to.l === hover.l && m.to.h === hover.h && m.to.sq === hover.sq);
+      el.innerHTML = m ? describeMove(m, selected.preview) : describePiece(selected);
+      return;
+    }
+    if (state.winner) { el.innerHTML = 'Game over. Tap any piece to see where it could go.'; return; }
+    if (!humanTurn()) {
+      el.innerHTML = mode === 'watch'
+        ? 'Watching the bots. Tap any piece to preview its moves; drag to look around, <b>Now</b> to follow again.'
+        : 'Rift Bot is moving… Tap any piece to preview its moves.';
+      return;
+    }
+    if (chances.length) { el.innerHTML = '<b>An enemy king is exposed.</b> Look for the dashed gold ring.'; return; }
+    if (threats.length) { el.innerHTML = '<span class="danger">A red ring marks a king you would lose if you end the turn now.</span>'; return; }
+    const todo = R.pending(state).filter(l => R.hasAnyMove(state, l));
+    if (todo.length) el.innerHTML = 'Tap a piece on a <b>glowing</b> board to move it. Tap any other piece to preview its moves.';
+    else if (state.thisTurn.length) el.innerHTML = 'Dashed <b>draft</b> boards aren\'t sent until you end your turn. Tap ↺ on one to take that move back.';
+    else el.innerHTML = 'All required boards are done. Move on an outlined board or <b>end your turn</b>.';
+  }
+
+  function refreshAnalysis() {
+    if (!mode || state.winner) { threats = []; chances = []; return; }
+    const c = state.turn.color;
+    threats = humanTurn() ? R.kingThreats(state, R.other(c)) : [];
+    chances = humanTurn() ? R.kingThreats(state, c) : [];
+  }
+
+  function onStateChange() {
+    confirmHang = false;
+    refreshAnalysis();
+    renderHud();
+    updateHint();
+  }
+
+  function toast(text, side) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (side ? ' ' + side : '');
+    el.textContent = text;
+    $('toasts').appendChild(el);
+    setTimeout(() => el.remove(), 3700);
+  }
+
+  function announce(events) {
+    for (const e of events) {
+      if (e.type === 'branch') toast(`${SIDE[e.color]} forked the past into ${lName(e.l)}.${e.echo ? ` ${SIDE[R.other(e.color)]} gains a rift charge.` : ''}`);
+      if (e.type === 'comeback') toast(`${SIDE[e.color]} lost a ${PIECE[e.piece[1]].toLowerCase()} and gains a rift charge.`, e.color);
+      if (e.type === 'promote') toast(`${SIDE[e.color]} promotes a pawn to a queen.`, e.color);
+      if (e.type === 'pass') toast(`${lName(e.l)}: ${SIDE[e.color]} has no legal move there, so the board passes.`, e.color);
+    }
+  }
+
+  // ---------- game flow ----------
+  function doMove(m) {
+    state = R.applyMove(state, m);
+    selected = null;
+    announce(state.events);
+    onStateChange();
+    if (state.winner) gameOver();
+  }
+
+  // Take back one move from this turn: replay the others from the start of the turn.
+  // A later move that only made sense after the removed one is taken back with it.
+  function undoMove(i) {
+    if (!turnStart || !canEdit() || !state.thisTurn[i]) return;
+    const gone = state.thisTurn[i];
+    let s = turnStart, dropped = 0;
+    for (const rec of state.thisTurn.filter((_, j) => j !== i)) {
+      const t = s.timelines[rec.from.l];
+      const ok = t && R.lastH(t) === rec.from.h && R.canMoveOn(s, rec.from.l) && R.tip(t)[rec.from.sq] === rec.piece;
+      const m = ok && R.genMoves(s, rec.from.l, rec.from.sq).find(g => g.to.l === rec.to.l && g.to.h === rec.to.h && g.to.sq === rec.to.sq);
+      if (m) s = R.applyMove(s, m); else dropped++;
+    }
+    state = s;
+    selected = null;
+    hover = null;
+    let msg = `Took back the ${PIECE[gone.piece[1]].toLowerCase()} move on ${lName(gone.from.l)}.`;
+    if (dropped) msg += ` ${dropped} later move${dropped > 1 ? 's' : ''} depended on it and ${dropped > 1 ? 'were' : 'was'} taken back too.`;
+    toast(msg, gone.color);
+    onStateChange();
+  }
+
+  function endTurn() {
+    if (!canEdit() || !R.canSubmit(state)) return;
+    if (threats.length && !confirmHang) { confirmHang = true; renderHud(); return; }
+    state = R.submitTurn(state);
+    selected = null;
+    announce(state.events);
+    afterTurn();
+  }
+
+  function afterTurn() {
+    turnStart = state;
+    onStateChange();
+    if (state.winner) return gameOver();
+    if (mode !== 'watch' || !camTouched) focusPresent(true);
+    if (mode === 'watch') narrateTurn();
+    if (isBot(state.turn.color)) runBot();
+    else if (mode === 'local') toast(`${SIDE[state.turn.color]} to move`, state.turn.color);
+  }
+
+  // Bot pacing. Watch mode can be paused or sped up; a new game cancels any bot turn in flight.
+  const SPEEDS = { slow: 2.2, normal: 1, fast: 0.3 };
+  let speed = 'normal', paused = false, parked = null, gen = 0;
+  function later(fn, ms) {
+    const g = gen;
+    const run = () => {
+      if (g !== gen) return;
+      if (paused) { parked = run; return; }
+      fn();
+    };
+    setTimeout(run, ms * (mode === 'watch' ? SPEEDS[speed] : 1));
+  }
+
+  // The bot thinks in a Web Worker running the same engine, so the page stays responsive.
+  // Without workers (or if one fails to load) it thinks on the page instead.
+  let worker = null, reqId = 0;
+  const waiting = new Map();
+  try {
+    worker = new Worker('engine.js');
+    worker.onmessage = e => {
+      const done = waiting.get(e.data.id);
+      if (done) { waiting.delete(e.data.id); done(e.data.moves); }
+    };
+    worker.onerror = () => {
+      worker = null;
+      for (const done of waiting.values()) done(null);
+      waiting.clear();
+    };
+  } catch (e) { worker = null; }
+
+  function askBot(s, lv) {
+    if (!worker) return new Promise(res => setTimeout(() => res(R.chooseTurn(s, lv)), 0));
+    return new Promise(res => {
+      const id = ++reqId;
+      waiting.set(id, moves => res(moves || R.chooseTurn(s, lv)));
+      worker.postMessage({ id, state: s, level: lv });
+    });
+  }
+
+  function setLevel(lv) {
+    if (!LEVEL_NAME[lv]) return;
+    level = lv;
+    try { localStorage.setItem('chronorift-level', lv); } catch (e) { /* storage blocked */ }
+    document.querySelectorAll('[data-level]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.level === lv)));
+    $('levelNote').textContent = LEVEL_NOTE[lv];
+    renderHud();
+  }
+
+  function runBot() {
+    busy = true;
+    renderHud(); updateHint();
+    later(async () => {
+      const g = gen, asked = state;
+      const moves = await askBot(asked, level);
+      if (g !== gen || state !== asked) return;
+      let i = 0;
+      const step = () => {
+        if (i < moves.length) {
+          const before = state;
+          state = R.applyMove(state, moves[i++]);
+          if (selected && selected.preview) selected.moves = R.previewMoves(state, selected.l, selected.h, selected.sq);
+          announce(state.events);
+          if (mode === 'watch') {
+            const rec = state.thisTurn[state.thisTurn.length - 1];
+            narrateMove(rec, before, state);
+            if (!camTouched) focusBoards([{ l: rec.from.l, h: rec.from.h + 1 }, { l: rec.branch ? rec.newL : rec.to.l, h: rec.to.h + 1 }], true);
+          }
+          renderHud();
+          if (state.winner) { busy = false; onStateChange(); return gameOver(); }
+          later(step, mode === 'watch' ? 1100 : 520);
+          return;
+        }
+        state = R.submitTurn(state);
+        announce(state.events);
+        busy = false;
+        selected = null;
+        afterTurn();
+      };
+      step();
+    }, mode === 'watch' ? 700 : 420);
+  }
+
+  // ---------- commentary (watch mode) ----------
+  const VALUE_WORD = { Q: 'the queen', R: 'a rook', B: 'a bishop', N: 'a knight', P: 'a pawn', K: 'the king' };
+  const where = (l, h, sq) => `${lName(l)} T${R.turnOf(h)} ${sqName(sq)}`;
+
+  function comAdd(html, side, cls) {
+    const li = document.createElement('li');
+    if (cls) li.className = cls;
+    li.innerHTML = (side ? `<i class="swatch ${side}"></i>` : '<i></i>') + `<span>${html}</span>`;
+    const list = $('comList');
+    list.appendChild(li);
+    while (list.children.length > 250) list.firstChild.remove();
+    list.scrollTop = list.scrollHeight;
+  }
+
+  function narrateTurn() {
+    const ls = R.pending(state);
+    const c = state.turn.color;
+    let txt = `Turn ${R.turnOf(state.turn.present)} · ${SIDE[c]} must move on ${ls.length} board${ls.length > 1 ? 's' : ''} at the present (${ls.map(lName).join(', ')})`;
+    const optional = R.timelineIds(state).filter(l => R.canMoveOn(state, l) && !ls.includes(l));
+    if (optional.length) txt += ` and may also move on ${optional.map(lName).join(', ')}`;
+    comAdd(txt + '.', null, 'turn');
+  }
+
+  function narrateMove(m, before, after) {
+    const who = SIDE[m.color];
+    const piece = PIECE[m.piece[1]].toLowerCase();
+    let txt;
+    if (m.castle) {
+      txt = `${who} castles ${m.castle.rookFrom < m.from.sq ? 'queenside' : 'kingside'} on ${lName(m.from.l)}`;
+    } else if (!m.travel) {
+      txt = `${who} ${piece} ${sqName(m.from.sq)} → ${sqName(m.to.sq)} on ${lName(m.from.l)}`;
+    } else if (m.branch) {
+      const back = R.turnOf(m.from.h) - R.turnOf(m.to.h);
+      const span = back > 0 ? `${back} turn${back > 1 ? 's' : ''} into the past` : 'into the past';
+      txt = `${who}'s ${piece} travels ${span} to ${where(m.to.l, m.to.h, m.to.sq)} <span class="rift">and forks a new timeline, ${lName(m.newL)}</span>`;
+    } else {
+      txt = `${who}'s ${piece} jumps from ${lName(m.from.l)} to ${where(m.to.l, m.to.h, m.to.sq)}, the present of another timeline`;
+    }
+    if (m.captured) txt += `, taking ${VALUE_WORD[m.captured[1]]}${m.epSq != null ? ' en passant' : ''}`;
+    if (m.promoted) txt += ', promoting to a queen';
+    txt += '.';
+
+    const why = [];
+    if (m.captured && m.captured[1] === 'K') why.push('That ends the game.');
+    else {
+      if (m.branch) {
+        why.push(`Forking costs ${who} a rift charge, and ${SIDE[R.other(m.color)]} gets one back.`);
+        if (m.captured) why.push(`In ${lName(m.newL)}, history now runs without that ${PIECE[m.captured[1]].toLowerCase()}.`);
+        why.push(`${SIDE[R.other(m.color)]} now has a new king to defend there, and has to answer first.`);
+      }
+      if (m.captured && m.captured[1] !== 'P' && !m.branch && after.charges[R.other(m.color)] > before.charges[R.other(m.color)]) {
+        why.push(`Losing it refills a rift charge for ${SIDE[R.other(m.color)]}.`);
+      }
+      const arriveL = m.branch ? m.newL : m.travel ? m.to.l : m.from.l;
+      const hits = R.previewMoves(after, arriveL, m.to.h + 1, m.to.sq).filter(x => x.captured && x.captured[1] === 'K');
+      if (hits.length) why.push(`<span class="danger">It now threatens a king on ${[...new Set(hits.map(x => lName(x.to.l)))].join(', ')}.</span>`);
+      if (m.castle) why.push('Castling tucks the king away and brings the rook toward the center.');
+      if (m.piece[1] === 'P' && Math.abs(m.to.sq - m.from.sq) === 2 * N && !m.travel) why.push('A two-square pawn step grabs space in the center.');
+    }
+    comAdd(txt + (why.length ? ` <span class="why">${why.join(' ')}</span>` : ''), m.color);
+  }
+
+  function setPaused(p) {
+    paused = p;
+    $('pauseBtn').textContent = paused ? 'Play' : 'Pause';
+    if (!paused && parked) { const f = parked; parked = null; f(); }
+    renderHud();
+  }
+
+  function gameOver() {
+    const s = state;
+    let title, text;
+    if (s.result === 'regicide') {
+      const m = s.decisive;
+      title = `${SIDE[s.winner]} wins`;
+      text = `${PIECE[m.piece[1]]} takes the king on ${lName(m.to.l)}, turn ${R.turnOf(m.to.h)}, square ${sqName(m.to.sq)}.`;
+      if (botColor()) title = s.winner === botColor() ? 'Rift Bot wins' : 'You win';
+      if (mode === 'watch') comAdd(`<b>${SIDE[s.winner]} wins.</b> ${text}`, s.winner);
+    } else {
+      const sc = R.score(s);
+      title = s.winner === 'draw' ? 'Draw' : `${SIDE[s.winner]} wins`;
+      text = `The present reached turn ${R.RULES.turnLimit}. Material across every timeline tip: White ${sc.w}, Black ${sc.b}.`;
+    }
+    const nTl = R.timelineIds(s).length;
+    text += ` The game spread over ${nTl} timeline${nTl > 1 ? 's' : ''}.`;
+    $('overTitle').textContent = title;
+    $('overText').textContent = text;
+    renderHud(); updateHint();
+    setTimeout(() => { $('overVeil').hidden = false; }, 900);
+  }
+
+  function newGame(m) {
+    mode = m;
+    state = R.newGame();
+    selected = null;
+    busy = false;
+    gen++;
+    parked = null;
+    $('comList').innerHTML = '';
+    $('commentary').hidden = m !== 'watch';
+    setPaused(false);
+    $('startVeil').hidden = true;
+    $('overVeil').hidden = true;
+    centerOnStart();
+    afterTurn();
+  }
+
+  // ---------- input ----------
+  function pick(sx, sy) {
+    const [wx, wy] = toWorld(sx, sy);
+    if (canEdit() && BW * cam.z > 70) {
+      for (const [key, d] of buildDrafts()) {
+        const [l, h] = key.split(':').map(Number);
+        const [bx, by] = badgeAt(l, h);
+        if (Math.hypot(wx - bx, wy - by) < 10) return { l, h, sq: null, undo: d.i };
+      }
+    }
+    // In the 3D view pieces stand above their squares, so aim a little lower to land on the piece's own square.
+    const py = view().depth ? wy + LIFT * 0.6 : wy;
+    const list = boardList();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const { l, h } = list[i];
+      const m = frameOf(l, h);
+      const det = m[0] * m[3] - m[1] * m[2];
+      const dx = wx - m[4], dy = py - m[5];
+      const u = (m[3] * dx - m[2] * dy) / det, v = (-m[1] * dx + m[0] * dy) / det;
+      if (u < 0 || v < 0 || u >= BW || v >= BW) continue;
+      const lx = u - PAD, ly = v - PAD;
+      if (lx < 0 || ly < 0 || lx >= SQ * N || ly >= SQ * N) return { l, h, sq: null };
+      return { l, h, sq: (N - 1 - Math.floor(ly / SQ)) * N + Math.floor(lx / SQ) };
+    }
+    return null;
+  }
+
+  function click(sx, sy) {
+    if (!mode) return;
+    const hit = pick(sx, sy);
+    if (hit && hit.undo != null) return undoMove(hit.undo);
+    if (!hit || hit.sq == null) { selected = null; return updateHint(); }
+    if (selected && !selected.preview && canEdit()) {
+      const m = selected.moves.find(m => m.to.l === hit.l && m.to.h === hit.h && m.to.sq === hit.sq);
+      if (m) return doMove(m);
+    }
+    const p = R.board(state, hit.l, hit.h)[hit.sq];
+    const same = selected && selected.l === hit.l && selected.h === hit.h && selected.sq === hit.sq;
+    if (!p || same) { selected = null; return updateHint(); }
+    const movable = canEdit() && R.isTip(state, hit.l, hit.h) && R.canMoveOn(state, hit.l) && p[0] === state.turn.color;
+    selected = {
+      l: hit.l, h: hit.h, sq: hit.sq, piece: p, preview: !movable,
+      moves: movable ? R.genMoves(state, hit.l, hit.sq) : R.previewMoves(state, hit.l, hit.h, hit.sq),
+    };
+    updateHint();
+  }
+
+  const pointers = new Map();
+  let dragDist = 0, pinchDist = 0;
+  const local = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  cv.addEventListener('pointerdown', e => {
+    cv.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, local(e));
+    dragDist = 0;
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    }
+  });
+  cv.addEventListener('pointermove', e => {
+    const p = local(e);
+    if (!pointers.has(e.pointerId)) {
+      const hit = pick(p[0], p[1]);
+      const changed = JSON.stringify(hit) !== JSON.stringify(hover);
+      hover = hit;
+      cv.style.cursor = hit && hit.undo != null ? 'pointer' : '';
+      if (changed) updateHint();
+      return;
+    }
+    const prev = pointers.get(e.pointerId);
+    pointers.set(e.pointerId, p);
+    if (pointers.size === 1) {
+      const dx = p[0] - prev[0], dy = p[1] - prev[1];
+      dragDist += Math.hypot(dx, dy);
+      if (dragDist > 6) {
+        cv.classList.add('dragging');
+        cam.target = null; camTouched = true;
+        cam.x -= dx / cam.z; cam.y -= dy / cam.z;
+      }
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      dragDist += 10;
+      if (pinchDist) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinchDist);
+      pinchDist = d;
+    }
+  });
+  const release = e => {
+    if (!pointers.has(e.pointerId)) return;
+    const p = pointers.get(e.pointerId);
+    pointers.delete(e.pointerId);
+    if (e.type === 'pointerup' && pointers.size === 0 && dragDist <= 6) click(p[0], p[1]);
+    if (!pointers.size) cv.classList.remove('dragging');
+    pinchDist = 0;
+  };
+  cv.addEventListener('pointerup', release);
+  cv.addEventListener('pointercancel', release);
+  cv.addEventListener('pointerleave', () => { if (!pointers.size) { hover = null; updateHint(); } });
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const [sx, sy] = local(e);
+    if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX) * 1.5 && !e.shiftKey) {
+      zoomAt(sx, sy, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+    } else {
+      cam.target = null; camTouched = true;
+      cam.x += e.deltaX / cam.z; cam.y += e.deltaY / cam.z;
+    }
+  }, { passive: false });
+
+  $('zoomIn').onclick = () => zoomAt(W / 2, H / 2, 1.3);
+  $('zoomOut').onclick = () => zoomAt(W / 2, H / 2, 1 / 1.3);
+  $('presentBtn').onclick = () => focusPresent(false);
+  $('pauseBtn').onclick = () => setPaused(!paused);
+  document.querySelectorAll('[data-level]').forEach(b => { b.onclick = () => setLevel(b.dataset.level); });
+  document.querySelectorAll('[data-speed]').forEach(b => {
+    b.onclick = () => {
+      speed = b.dataset.speed;
+      document.querySelectorAll('[data-speed]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    };
+  });
+  $('comToggle').onclick = () => {
+    const c = $('commentary').classList.toggle('collapsed');
+    $('comToggle').textContent = c ? 'Show' : 'Hide';
+    $('comToggle').setAttribute('aria-expanded', String(!c));
+  };
+  $('submitBtn').onclick = endTurn;
+  $('undoBtn').onclick = () => undoMove(state.thisTurn.length - 1);
+  $('menuBtn').onclick = () => { $('startVeil').hidden = false; };
+  $('againBtn').onclick = () => { $('overVeil').hidden = true; $('startVeil').hidden = false; };
+  document.querySelectorAll('[data-view]').forEach(b => { b.onclick = () => setView(b.dataset.view); });
+  $('hideOppBtn').onclick = () => setHideOpp(!hideOpp);
+  document.querySelectorAll('[data-mode]').forEach(b => { b.onclick = () => newGame(b.dataset.mode); });
+  document.querySelectorAll('[data-open="rules"]').forEach(b => { b.onclick = () => { $('rulesVeil').hidden = false; }; });
+  document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => { $(b.dataset.close).hidden = true; }; });
+  document.querySelectorAll('.veil').forEach(v => v.addEventListener('pointerdown', e => {
+    if (e.target === v && v.id !== 'startVeil') v.hidden = true;
+    if (e.target === v && v.id === 'startVeil' && mode) v.hidden = true;
+  }));
+  // The rules card has its own Menu entry point too.
+  const rulesLink = document.createElement('button');
+  rulesLink.className = 'btn'; rulesLink.textContent = 'Rules';
+  rulesLink.onclick = () => { $('rulesVeil').hidden = false; };
+  $('menuBtn').before(rulesLink);
+
+  window.addEventListener('keydown', e => {
+    if (e.target.closest && e.target.closest('input, textarea')) return;
+    if (e.key === 'Escape') {
+      const open = [...document.querySelectorAll('.veil')].reverse().find(v => !v.hidden && (v.id !== 'startVeil' || mode));
+      if (open) open.hidden = true; else { selected = null; updateHint(); }
+    } else if (e.key === 'Enter') { endTurn(); }
+    else if (e.key === 'Backspace') { e.preventDefault(); $('undoBtn').click(); }
+    else if (e.key === ' ') { e.preventDefault(); focusPresent(false); }
+    else if ((e.key === 'h' || e.key === 'H') && view().depth) { setHideOpp(!hideOpp); }
+    else if (e.key === 'v' || e.key === 'V') {
+      const keys = Object.keys(VIEWS);
+      setView(keys[(keys.indexOf(viewKey) + 1) % keys.length]);
+    }
+  });
+  new ResizeObserver(resize).observe(cv);
+
+  // ---------- boot ----------
+  function start(data) {
+    resize();
+    syncViewButtons();
+    setLevel(level);
+    if (data && data.state && data.mode) {
+      mode = data.mode;
+      state = data.state;
+      turnStart = data.turnStart || (state.thisTurn.length ? null : state);
+      $('startVeil').hidden = true;
+      if (data.cam) Object.assign(cam, data.cam); else centerOnStart();
+      onStateChange();
+      $('commentary').hidden = mode !== 'watch';
+      if (isBot(state.turn.color) && !state.winner) runBot();
+    } else {
+      centerOnStart();
+      onStateChange();
+    }
+    requestAnimationFrame(frame);
+  }
+  window.claude?.hot?.snapshot?.(() => ({ state, mode, turnStart, cam: { x: cam.x, y: cam.y, z: cam.z } }));
+  window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+})();
+</script>
