@@ -210,7 +210,8 @@
     .player { flex: 1; min-width: 0; }
     .card h1 { font-size: 44px; }
     .card { padding: 20px 18px 18px; }
-    .btn { padding: 7px 11px; }
+    .btn { padding: 7px 10px; }
+    .actions { gap: 6px; flex-wrap: wrap; }
   }
   @media (prefers-reduced-motion: reduce) {
     .btn.primary.ready, .toast { animation: none; }
@@ -240,6 +241,7 @@
       <button class="btn" id="undoBtn" title="Undo last move this turn (Backspace)">Undo</button>
       <button class="btn primary" id="submitBtn" title="End turn (Enter)">End turn</button>
       <button class="btn primary" id="rematchHud" hidden>Rematch</button>
+      <button class="btn" id="resignBtn" hidden title="Give up this game; your opponent wins">Resign</button>
       <button class="btn" id="menuBtn">Menu</button>
     </div>
   </header>
@@ -479,6 +481,7 @@
   let busy = false;
   let threats = [], chances = [];
   let confirmHang = false;
+  let confirmResign = false, resignTimer = 0;
   const cam = { x: 0, y: 0, z: 1, target: null };
   let camTouched = false;
 
@@ -1108,6 +1111,11 @@
     const over = !!(mode && state.winner);
     $('undoBtn').hidden = $('submitBtn').hidden = mode === 'watch' || over;
     $('rematchHud').hidden = !over;
+    const rb = $('resignBtn');
+    rb.hidden = mode !== 'online' || over;
+    rb.classList.toggle('primary', confirmResign);
+    rb.classList.toggle('warn', confirmResign);
+    rb.textContent = confirmResign ? 'Resign?' : 'Resign';
     $('undoBtn').disabled = !mine || !turnStart || !state.thisTurn.length;
     const can = mine && R.canSubmit(state);
     const sb = $('submitBtn');
@@ -1461,6 +1469,9 @@
       if (botColor()) title = s.winner === botColor() ? 'Rift Bot wins' : 'You win';
       if (mode === 'online') title = s.winner === net.me ? 'You win' : 'Your opponent wins';
       if (mode === 'watch') comAdd(`<b>${SIDE[s.winner]} wins.</b> ${text}`, s.winner);
+    } else if (s.result === 'resign') {
+      title = s.winner === net.me ? 'You win' : 'Your opponent wins';
+      text = s.winner === net.me ? 'Your opponent resigned.' : 'You resigned.';
     } else {
       const sc = R.score(s);
       title = s.winner === 'draw' ? 'Draw' : `${SIDE[s.winner]} wins`;
@@ -1603,6 +1614,7 @@
     parked = null;
     busy = false;
     selected = null;
+    confirmResign = false;
     ['startVeil', 'onlineVeil', 'overVeil'].forEach(id => { $(id).hidden = true; });
     $('commentary').hidden = true;
     state = base;
@@ -1638,6 +1650,31 @@
     startOnline(R.newGame());
   }
 
+  // Resigning takes two clicks: the first asks, a second within 4 s ends the game for both players.
+  function resign() {
+    if (mode !== 'online' || state.winner) return;
+    if (!net.connected) return toast("Your opponent is disconnected, so they wouldn't see you resign. Use Menu to leave the game.");
+    clearTimeout(resignTimer);
+    if (!confirmResign) {
+      confirmResign = true;
+      resignTimer = setTimeout(() => { confirmResign = false; renderHud(); }, 4000);
+      return renderHud();
+    }
+    confirmResign = false;
+    send({ type: 'resign' });
+    endByResignation(net.me);
+  }
+
+  // The other side wins at once. The start of the turn records it too, so a player who rejoins sees the result.
+  function endByResignation(loser) {
+    const end = s => ({ ...s, winner: R.other(loser), result: 'resign', decisive: null });
+    state = end(state);
+    turnStart = turnStart && end(turnStart);
+    selected = null;
+    onStateChange();
+    gameOver();
+  }
+
   function onNet(msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'hello') { net.me = msg.color; startOnline(msg.state, msg.drafts); }
@@ -1646,6 +1683,7 @@
     else if (msg.type === 'turn' && state.turn.color !== net.me) applyRemote(msg.moves, true);
     else if (msg.type === 'need-sync') send({ type: 'sync', state, turnStart });
     else if (msg.type === 'sync') { state = msg.state; turnStart = msg.turnStart; selected = null; onStateChange(); }
+    else if (msg.type === 'resign' && !state.winner) endByResignation(R.other(net.me));
     else if (msg.type === 'rematch') {
       // If both players asked at once, each has already swapped sides; don't swap twice.
       if (Date.now() - net.rematchAt > 5000) startRematch();
@@ -1803,6 +1841,7 @@
   }
   $('rematchBtn').onclick = rematch;
   $('rematchHud').onclick = rematch;
+  $('resignBtn').onclick = resign;
   $('againBtn').onclick = () => { $('overVeil').hidden = true; $('startVeil').hidden = false; };
   $('onlineChoice').onclick = openOnline;
   $('onlineChoice').setAttribute('aria-disabled', String(!onlineCapable()));
