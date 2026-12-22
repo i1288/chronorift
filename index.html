@@ -1170,7 +1170,9 @@
     if (state.winner) { el.innerHTML = 'Game over. Tap any piece to see where it could go.'; return; }
     if (!humanTurn()) {
       if (mode === 'online') {
-        el.innerHTML = !net.connected
+        el.innerHTML = net.stopped
+          ? `<span class="danger">Game stopped.</span> ${net.stopped}`
+          : !net.connected
           ? '<span class="danger">Your opponent is disconnected.</span> They can reopen the link to rejoin.'
           : state.turn.color !== net.me
             ? 'Your opponent is moving. Their draft moves appear as they make them.'
@@ -1541,7 +1543,7 @@
 
   function closeNet() {
     if (net.peer) { try { net.peer.destroy(); } catch (e) { /* already closed */ } }
-    Object.assign(net, { peer: null, conn: null, host: false, hostId: null, me: null, connected: false, turns: [] });
+    Object.assign(net, { peer: null, conn: null, host: false, hostId: null, me: null, connected: false, turns: [], stopped: null });
   }
 
   // ---------- trusting nothing from the other browser ----------
@@ -1574,6 +1576,7 @@
 
   // Stop the game when the other side sends something the rules don't allow.
   function rejectRemote(reason) {
+    net.stopped = reason;
     toast(`${reason} The game has been stopped.`);
     if (net.conn) { try { net.conn.close(); } catch (e) { /* already closed */ } }
     net.connected = false;
@@ -1599,7 +1602,7 @@
       if (net.conn !== conn || !net.connected) return;
       net.connected = false;
       onStateChange();
-      if (mode === 'online' && !state.winner) toast(net.host ? 'Your opponent disconnected. They can reopen the link to rejoin.' : 'Lost the connection. Reopen the link to rejoin.');
+      if (mode === 'online' && !state.winner && !net.stopped) toast(net.host ? 'Your opponent disconnected. They can reopen the link to rejoin.' : 'Lost the connection. Reopen the link to rejoin.');
     };
     conn.on('close', lost);
     conn.on('error', lost);
@@ -1653,6 +1656,7 @@
 
   function startOnline(base, drafts, turns) {
     mode = 'online';
+    net.stopped = null;
     net.turns = turns ? turns.slice() : [];
     saveHistory();
     gen++;
@@ -1723,8 +1727,17 @@
     gameOver();
   }
 
+  // Limits on what the other browser can send, so an oversized message can't freeze this page.
+  const MAX_TURNS = 1000, MAX_MOVES = 300;
+  const listOk = (a, max) => a == null || (Array.isArray(a) && a.length <= max);
+  function sizeOk(msg) {
+    if (!listOk(msg.moves, MAX_MOVES) || !listOk(msg.drafts, MAX_MOVES) || !listOk(msg.turns, MAX_TURNS)) return false;
+    return !msg.turns || msg.turns.every(t => listOk(t, MAX_MOVES));
+  }
+
   function onNet(msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (!sizeOk(msg)) return rejectRemote('Your opponent sent more game data than a real game can have.');
     if (msg.type === 'hello') {
       if (net.host || (msg.color !== 'w' && msg.color !== 'b')) return;
       const base = replayGame(msg.turns);
