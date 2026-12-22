@@ -487,7 +487,8 @@
 
   const botColor = () => (mode === 'bot-w' ? 'b' : mode === 'bot-b' ? 'w' : null);
   // Online play: which side this browser plays and the live connection to the other one.
-  const net = { peer: null, conn: null, host: false, me: null, connected: false, rematchAt: 0 };
+  // `turns` is every completed turn as move records: the shared history both browsers replay.
+  const net = { peer: null, conn: null, host: false, hostId: null, me: null, connected: false, rematchAt: 0, turns: [] };
   const isBot = c => mode === 'watch' || botColor() === c;
   const humanTurn = () => mode && !state.winner
     && (mode === 'online' ? state.turn.color === net.me && net.connected : !isBot(state.turn.color));
@@ -1268,7 +1269,11 @@
   function endTurn() {
     if (!canEdit() || !R.canSubmit(state)) return;
     if (threats.length && !confirmHang) { confirmHang = true; renderHud(); return; }
-    if (mode === 'online') send({ type: 'turn', moves: compact(state.thisTurn) });
+    if (mode === 'online') {
+      net.turns.push(compact(state.thisTurn));
+      saveHistory();
+      send({ type: 'turn', moves: compact(state.thisTurn) });
+    }
     state = R.submitTurn(state);
     selected = null;
     announce(state.events);
@@ -1536,7 +1541,43 @@
 
   function closeNet() {
     if (net.peer) { try { net.peer.destroy(); } catch (e) { /* already closed */ } }
-    Object.assign(net, { peer: null, conn: null, host: false, me: null, connected: false });
+    Object.assign(net, { peer: null, conn: null, host: false, hostId: null, me: null, connected: false, turns: [] });
+  }
+
+  // ---------- trusting nothing from the other browser ----------
+  // Positions never cross the wire. Each side rebuilds the game by replaying move records through
+  // its own engine, so a tampered page can't hand its opponent a fake position or result.
+  const sameTurns = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // Replay a whole history from a new game. Returns null if any turn breaks the rules.
+  function replayGame(turns) {
+    if (!Array.isArray(turns)) return null;
+    let s = R.newGame();
+    for (const turn of turns) {
+      if (!Array.isArray(turn) || s.winner) return null;
+      const r = replay(s, turn);
+      if (r.dropped || !R.canSubmit(r.s)) return null;
+      s = R.submitTurn(r.s);
+    }
+    return s;
+  }
+
+  // The joining player keeps its own copy of the history, so a host can't rewrite the past on rejoin.
+  const historyKey = () => `chronorift-game-${net.hostId}`;
+  function saveHistory() {
+    if (net.host || !net.hostId) return;
+    try { localStorage.setItem(historyKey(), JSON.stringify({ me: net.me, turns: net.turns })); } catch (e) { /* storage blocked */ }
+  }
+  function savedHistory() {
+    try { return JSON.parse(localStorage.getItem(historyKey()) || 'null'); } catch (e) { return null; }
+  }
+
+  // Stop the game when the other side sends something the rules don't allow.
+  function rejectRemote(reason) {
+    toast(`${reason} The game has been stopped.`);
+    if (net.conn) { try { net.conn.close(); } catch (e) { /* already closed */ } }
+    net.connected = false;
+    onStateChange();
   }
 
   function openOnline() {
@@ -1584,8 +1625,9 @@
       attach(conn);
       conn.on('open', () => {
         if (mode !== 'online') startOnline(R.newGame());
-        // A returning opponent gets the position from the start of this turn plus the moves made since.
-        conn.send({ type: 'hello', color: R.other(net.me), state: turnStart, drafts: compact(state.thisTurn) });
+        // A returning opponent gets the full move history and this turn's moves so far, never a position.
+        const resigned = state.result === 'resign' && state.winner !== net.me ? net.me : null;
+        conn.send({ type: 'hello', color: R.other(net.me), turns: net.turns, drafts: compact(state.thisTurn), resigned });
       });
     });
     peer.on('error', e => {
@@ -1598,6 +1640,7 @@
     onlineStatus('Joining the game…', false);
     try { await loadPeer(); } catch (e) { return onlineStatus("Couldn't load the connection library. Check your internet connection and reload the link.", false); }
     closeNet();
+    net.hostId = hostId;
     const peer = net.peer = new window.Peer();
     peer.on('open', () => attach(peer.connect(hostId, { reliable: true })));
     peer.on('error', e => {
@@ -1608,8 +1651,10 @@
     });
   }
 
-  function startOnline(base, drafts) {
+  function startOnline(base, drafts, turns) {
     mode = 'online';
+    net.turns = turns ? turns.slice() : [];
+    saveHistory();
     gen++;
     parked = null;
     busy = false;
@@ -1631,11 +1676,14 @@
     if (mode !== 'online' || !turnStart) return;
     const { s, dropped } = replay(turnStart, moves);
     if (dropped) return send({ type: 'need-sync' });
+    if (submit && !s.winner && !R.canSubmit(s)) return rejectRemote("Your opponent ended a turn without moving on every board they had to.");
     const was = state.thisTurn.length;
     state = s;
     if (selected && !selected.preview) selected = null;
     if (state.thisTurn.length > was) announce(state.events);
     if (submit && !state.winner) {
+      net.turns.push(compact(state.thisTurn));
+      saveHistory();
       state = R.submitTurn(state);
       announce(state.events);
       return afterTurn();
@@ -1677,15 +1725,38 @@
 
   function onNet(msg) {
     if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'hello') { net.me = msg.color; startOnline(msg.state, msg.drafts); }
+    if (msg.type === 'hello') {
+      if (net.host || (msg.color !== 'w' && msg.color !== 'b')) return;
+      const base = replayGame(msg.turns);
+      if (!base) return onlineStatus("Your opponent's game contains moves that break the rules, so it can't be joined.", false);
+      const mine = savedHistory();
+      const continues = !mine || (mine.me === msg.color && sameTurns(mine.turns, msg.turns.slice(0, mine.turns.length)));
+      if (!continues) return onlineStatus("The game your opponent sent doesn't match the one you were playing, so it can't be joined.", false);
+      const drafts = Array.isArray(msg.drafts) ? msg.drafts : [];
+      if (replay(base, drafts).dropped) return onlineStatus("Your opponent's game contains moves that break the rules, so it can't be joined.", false);
+      net.me = msg.color;
+      startOnline(base, drafts, msg.turns);
+      // Only the sender's own resignation is taken on its word.
+      if (msg.resigned && msg.resigned === R.other(net.me)) endByResignation(msg.resigned);
+    }
     else if (msg.type === 'full') onlineStatus('That game already has two players.', false);
     else if (msg.type === 'draft' && state.turn.color !== net.me) applyRemote(msg.moves, false);
     else if (msg.type === 'turn' && state.turn.color !== net.me) applyRemote(msg.moves, true);
-    else if (msg.type === 'need-sync') send({ type: 'sync', state, turnStart });
-    else if (msg.type === 'sync') { state = msg.state; turnStart = msg.turnStart; selected = null; onStateChange(); }
+    else if (msg.type === 'need-sync') send({ type: 'sync', turns: net.turns, drafts: compact(state.thisTurn) });
+    else if (msg.type === 'sync' && state.turn.color !== net.me) {
+      // Repairs only the other player's moves this turn: the history must match ours exactly.
+      if (!sameTurns(msg.turns, net.turns)) return rejectRemote("Your opponent's game history doesn't match yours.");
+      const r = replay(turnStart, Array.isArray(msg.drafts) ? msg.drafts : []);
+      if (r.dropped) return rejectRemote("Your opponent sent moves that break the rules.");
+      state = r.s;
+      selected = null;
+      onStateChange();
+      if (state.winner) gameOver();
+    }
     else if (msg.type === 'resign' && !state.winner) endByResignation(R.other(net.me));
-    else if (msg.type === 'rematch') {
-      // If both players asked at once, each has already swapped sides; don't swap twice.
+    else if (msg.type === 'rematch' && state.winner) {
+      // Only once the game is over. If both players asked at once, each has already swapped sides;
+      // don't swap twice.
       if (Date.now() - net.rematchAt > 5000) startRematch();
     }
   }

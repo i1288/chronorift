@@ -811,11 +811,17 @@
     return L.search ? searchTurn(s, L, rng) : botMoves(s, rng, L.noise, L.blunder, L.shallow);
   }
 
-  return {
+  // Frozen so code typed into the browser console can't swap out rules or functions.
+  const deepFreeze = o => {
+    for (const v of Object.values(o)) if (v && typeof v === 'object' && !Object.isFrozen(v)) deepFreeze(v);
+    return Object.freeze(o);
+  };
+  [RULES, LEVELS, BOT, CUSTOM_DEFAULTS, VALUE].forEach(deepFreeze);
+  return Object.freeze({
     SIZE, AREA, VALUE, RULES,
     colorAt, other, turnOf, lastH, tip,
     newGame, clone, timelineIds, board, isTip, present, pending, canMoveOn,
     genMoves, previewMoves, movesForTimeline, hasAnyMove, applyMove, canSubmit, submitTurn,
     kingThreats, presentFor, score, evaluate, botMoves, chooseTurn, LEVELS, BOT, CUSTOM_DEFAULTS, customSettings,
-  };
+  });
 });
