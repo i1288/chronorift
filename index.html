@@ -184,6 +184,7 @@
   .custom-row { display: grid; grid-template-columns: 10em minmax(0, 1fr) 4.5em; align-items: center; gap: 10px; font-size: 13px; }
   .custom-row output { font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
   .custom input[type="range"] { width: 100%; min-width: 0; accent-color: var(--brass); }
+  .threads { display: grid; gap: 6px; }
   .custom-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
   .custom-check input { accent-color: var(--brass); }
   .custom-help { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
@@ -289,6 +290,10 @@
             <button class="btn" data-level="custom" aria-pressed="false">Custom</button>
           </div>
           <p class="level-note" id="levelNote"></p>
+          <div class="threads" id="threadsPanel" hidden>
+            <div class="custom-row"><label for="threadsIn">Threads</label><input type="range" id="threadsIn" min="1" step="1"><output id="threadsOut" for="threadsIn"></output></div>
+            <p class="custom-help" id="threadsHelp"></p>
+          </div>
           <div class="custom" id="customPanel" hidden>
             <div class="custom-row"><label for="cDepth">Look-ahead</label><input type="range" id="cDepth" min="1" max="6" step="1"><output id="cDepthOut" for="cDepth"></output></div>
             <div class="custom-row"><label for="cWidth">Plans per turn</label><input type="range" id="cWidth" min="1" max="24" step="1"><output id="cWidthOut" for="cWidth"></output></div>
@@ -1306,30 +1311,83 @@
     setTimeout(run, ms * (mode === 'watch' ? SPEEDS[speed] : 1));
   }
 
-  // The bot thinks in a Web Worker running the same engine, so the page stays responsive.
+  // The bot thinks in Web Workers running the same engine, so the page stays responsive. The
+  // searching levels weigh their plans on several workers at once, one per thread the player allows.
   // Without workers (or if one fails to load) it thinks on the page instead.
-  let worker = null, reqId = 0;
-  const waiting = new Map();
-  try {
-    worker = new Worker('engine.js');
-    worker.onmessage = e => {
-      const done = waiting.get(e.data.id);
-      if (done) { waiting.delete(e.data.id); done(e.data.moves); }
-    };
-    worker.onerror = () => {
-      worker = null;
-      for (const done of waiting.values()) done(null);
-      waiting.clear();
-    };
-  } catch (e) { worker = null; }
+  const CORES = Math.max(1, Math.min(64, navigator.hardwareConcurrency || 4));
+  let threads = Math.max(1, CORES - 1);
+  try { const t = +localStorage.getItem('chronorift-threads'); if (t >= 1 && t <= CORES) threads = t; } catch (e) { /* storage blocked */ }
+  const pool = [];
+  let poolBroken = typeof Worker === 'undefined', reqId = 0, searchId = 0;
 
-  function askBot(s, lv) {
-    if (!worker) return new Promise(res => setTimeout(() => res(R.chooseTurn(s, lv)), 0));
+  function poolWorker(i) {
+    if (pool[i]) return pool[i];
+    const w = { worker: new Worker('engine.js'), waiting: new Map(), sid: null };
+    w.worker.onmessage = e => {
+      const done = w.waiting.get(e.data.id);
+      if (done) { w.waiting.delete(e.data.id); done(e.data); }
+    };
+    w.worker.onerror = () => {
+      poolBroken = true;
+      for (const done of w.waiting.values()) done(null);
+      w.waiting.clear();
+    };
+    return (pool[i] = w);
+  }
+
+  // Send one job to a worker. The position goes along only the first time it sees this search.
+  function ask(w, msg, s, sid) {
     return new Promise(res => {
       const id = ++reqId;
-      waiting.set(id, moves => res(moves || R.chooseTurn(s, lv)));
-      worker.postMessage({ id, state: s, level: lv });
+      w.waiting.set(id, res);
+      const fresh = w.sid !== sid;
+      w.sid = sid;
+      w.worker.postMessage({ ...msg, id, sid, state: fresh ? s : undefined });
     });
+  }
+
+  async function askBot(s, lv) {
+    if (!poolBroken) {
+      try {
+        const moves = await searchInPool(s, lv);
+        if (moves) return moves;
+      } catch (e) { poolBroken = true; }
+    }
+    return new Promise(res => setTimeout(() => res(R.chooseTurn(s, lv)), 0));
+  }
+
+  async function searchInPool(s, lv) {
+    const sid = ++searchId, start = performance.now();
+    const first = poolWorker(0);
+    if (threads === 1 || !R.searchRoot) {
+      const r = await ask(first, { op: 'choose', level: lv }, s, sid);
+      return r && r.moves;
+    }
+    const r = await ask(first, { op: 'root', level: lv }, s, sid);
+    if (!r) return null;
+    if (!r.root) return (await ask(first, { op: 'choose', level: lv }, s, sid) || {}).moves;
+    if (r.root.turn) return r.root.turn;
+
+    // Hand out plans as workers come free. Once time is up, no new plan starts, but every plan
+    // already started finishes (each one keeps to the time left when it began).
+    const items = r.root.items, end = start + r.root.timeMs, scores = [];
+    let next = 0, failed = false;
+    const g = gen;
+    const done = () => g !== gen || scores.some(x => x && x.v >= R.WINNING_PLAN) || (scores.some(Boolean) && performance.now() > end);
+    const lane = async w => {
+      while (next < items.length && !failed && !done()) {
+        const i = next++;
+        const res = await ask(w, { op: 'plan', level: lv, first: items[i], budgetMs: end - performance.now() }, s, sid);
+        if (!res) { failed = true; return; }
+        scores[i] = res.plan;
+      }
+    };
+    const n = Math.min(threads, items.length);
+    await Promise.all(Array.from({ length: n }, (_, i) => lane(poolWorker(i))));
+    if (failed || g !== gen) return failed ? null : [];
+    let best = null;
+    for (const x of scores) if (x && (!best || x.v > best.v)) best = x;
+    return best && best.turn;
   }
 
   function setLevel(lv) {
@@ -1339,7 +1397,15 @@
     document.querySelectorAll('[data-level]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.level === lv)));
     $('levelNote').textContent = lv === 'custom' ? customSummary() : LEVEL_NOTE[lv];
     $('customPanel').hidden = lv !== 'custom';
+    $('threadsPanel').hidden = !['hard', 'expert', 'master', 'custom'].includes(lv);
     renderHud();
+  }
+
+  function syncThreads() {
+    $('threadsIn').max = CORES;
+    $('threadsIn').value = threads;
+    $('threadsOut').textContent = threads;
+    $('threadsHelp').textContent = `Your device reports ${plural(CORES, 'thread')}. With more than one, the bot weighs its plans side by side, so it finishes thinking sooner and gets further before its time limit.`;
   }
 
   function syncCustom() {
@@ -1894,6 +1960,11 @@
   }
   $('cSharp').addEventListener('change', () => { custom.sharp = $('cSharp').checked; saveCustom(); });
   $('customReset').onclick = () => { custom = { ...R.CUSTOM_DEFAULTS }; saveCustom(); };
+  $('threadsIn').addEventListener('input', () => {
+    threads = +$('threadsIn').value;
+    try { localStorage.setItem('chronorift-threads', String(threads)); } catch (e) { /* storage blocked */ }
+    syncThreads();
+  });
   document.querySelectorAll('[data-speed]').forEach(b => {
     b.onclick = () => {
       speed = b.dataset.speed;
@@ -1982,6 +2053,7 @@
     resize();
     syncViewButtons();
     syncCustom();
+    syncThreads();
     setLevel(level);
     const joinId = new URLSearchParams(location.search).get('join');
     if (joinId && onlineCapable()) {

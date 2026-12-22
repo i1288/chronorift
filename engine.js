@@ -5,9 +5,15 @@
   else root.Rift = api;
   // Loaded as a Web Worker, the engine picks bot turns off the page's main thread.
   if (typeof WorkerGlobalScope !== 'undefined' && root instanceof WorkerGlobalScope) {
+    // A position sent once with a search id is kept, so the plans of one search don't resend it.
+    let kept = null;
     root.onmessage = e => {
-      const { id, state, level } = e.data;
-      root.postMessage({ id, moves: api.chooseTurn(state, level) });
+      const { id, op, sid, level } = e.data;
+      if (e.data.state) kept = { sid, state: e.data.state };
+      const state = kept && kept.sid === sid ? kept.state : e.data.state;
+      if (op === 'root') root.postMessage({ id, root: api.searchRoot(state, level) });
+      else if (op === 'plan') root.postMessage({ id, plan: api.searchPlan(state, level, e.data.first, e.data.budgetMs) });
+      else root.postMessage({ id, moves: api.chooseTurn(state, level) });
     };
   }
 })(typeof self !== 'undefined' ? self : this, function () {
@@ -579,46 +585,17 @@
   const zero = () => 0;
   const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
-  // Two-ply turn search: try the most promising opening moves, finish each turn greedily,
-  // then let the opponent answer with its own greedy turn and judge the position that results.
-  function searchTurn(s, opts, rng) {
-    const me = s.turn.color, foe = other(me);
-    const started = clock();
-    const firsts = [];
-    for (const l of pending(s).filter(l => hasAnyMove(s, l))) {
-      for (const m of movesForTimeline(s, l)) {
-        const next = applyMove(s, m);
-        if (next.winner === me) return [m];
-        firsts.push({ m, next, v: evaluate(next, me) + moveBias(m) });
-      }
-    }
-    // No required board to move on: just take any clearly good moves on optional boards.
-    if (!firsts.length) return botMoves(s, zero, 0);
-    firsts.sort((a, b) => b.v - a.v);
-
-    // The plain greedy turn is always one of the plans compared, so searching never does worse
-    // than it by the search's own judgment.
-    let best = botMoves(s, zero, 0);
-    let bestScore = scoreTurn(s, best, me, foe, opts.deep);
-    for (let i = 0; i < Math.min(opts.width, firsts.length); i++) {
-      if (clock() - started > opts.timeMs) break;
-      const f = firsts[i];
-      const seq = [f.m, ...botMoves(f.next, zero, 0)];
-      const sc = scoreTurn(s, seq, me, foe, opts.deep) + moveBias(f.m) + (rng() - 0.5) * opts.noise;
-      if (sc > bestScore) { bestScore = sc; best = seq; }
-    }
-    return best;
-  }
-
   // With `deep`, the bot also plays out its own greedy follow-up before judging the position.
-  function scoreTurn(s, seq, me, foe, deep) {
+  // Past `hardStop` (a clock time), those greedy turns fall back to quick material-only choices.
+  function scoreTurn(s, seq, me, foe, deep, hardStop) {
+    const greedy = t => botMoves(t, zero, 0, 0, false, 0, null, hardStop);
     let t = s;
     for (const m of seq) t = applyMove(t, m);
     if (t.winner === me) return 1e7;
     t = submitTurn(t);
     if (bestCapture(t, foe) === Infinity) return -1e6; // a king would hang: the reply takes it
     let r = t;
-    for (const m of botMoves(t, zero, 0)) r = applyMove(r, m);
+    for (const m of greedy(t)) r = applyMove(r, m);
     if (r.winner === foe) return -1e6;
     r = submitTurn(r);
     if (r.winner && r.winner !== 'draw') return r.winner === me ? 1e6 : -1e6;
@@ -626,7 +603,7 @@
     if (chance === Infinity) return 5e4;
     if (deep && r.turn.color === me) {
       let f = r;
-      for (const m of botMoves(r, zero, 0)) f = applyMove(f, m);
+      for (const m of greedy(r)) f = applyMove(f, m);
       if (f.winner === me) return 5e4;
       f = submitTurn(f);
       const risk = bestCapture(f, foe);
@@ -642,32 +619,42 @@
 
   const turnKey = t => t.map(m => `${m.from.l},${m.from.h},${m.from.sq}>${m.to.l},${m.to.h},${m.to.sq}`).join('|');
 
-  // Candidate turns for the side to move: the greedy turn, plus greedy completions of the best
-  // opening moves, always including the best forks (forking pulls the present back, which can
-  // delay a win the opponent is holding ahead of the present).
-  function candidateTurns(s, width, prune, ev, until, hardStop) {
-    ev = ev || evaluate;
+  // The side to move's first moves on its required boards, best first. Returns { win } when one
+  // takes a king on the spot. Forks are ranked in their own pool so pruning never drops them all.
+  function openingMoves(s, prune, ev) {
     const me = s.turn.color;
     const firsts = [];
     for (const l of pending(s).filter(l => hasAnyMove(s, l))) {
       const all = movesForTimeline(s, l);
-      // Forks are ranked in their own pool so the best ones always get considered.
-      const pools = [all.filter(m => !m.branch), all.filter(m => m.branch)];
-      for (const pool of pools) {
+      for (const pool of [all.filter(m => !m.branch), all.filter(m => m.branch)]) {
         for (const r of rankMoves(s, pool, me, prune && prune * 2, next => ev(next, me))) {
-          if (r.next.winner === me) return [[r.m]];
+          if (r.next.winner === me) return { win: r.m };
           firsts.push({ m: r.m, next: r.next, v: r.v + moveBias(r.m) });
         }
       }
     }
+    return { firsts: firsts.sort((a, b) => b.v - a.v) };
+  }
+
+  // The first moves of the plans worth weighing: the best openings, always including the best two
+  // forks (forking pulls the present back, which can delay a win the opponent is holding ahead
+  // of the present).
+  function planOpenings(firsts, width) {
+    const forks = firsts.filter(f => f.m.branch).slice(0, 2);
+    const picks = firsts.slice(0, Math.max(1, width - forks.length));
+    return [...new Set([...picks, ...forks])];
+  }
+
+  // Candidate turns for the side to move: the greedy turn, plus greedy completions of the best
+  // opening moves.
+  function candidateTurns(s, width, prune, ev, until, hardStop) {
+    ev = ev || evaluate;
+    const open = openingMoves(s, prune, ev);
+    if (open.win) return [[open.win]];
     const out = [], seen = new Set();
     const add = t => { const k = turnKey(t); if (!seen.has(k)) { seen.add(k); out.push(t); } };
     add(botMoves(s, zero, 0, 0, false, prune, ev, hardStop));
-    if (!firsts.length) return out;
-    firsts.sort((a, b) => b.v - a.v);
-    const forks = firsts.filter(f => f.m.branch).slice(0, 2);
-    const picks = firsts.slice(0, Math.max(1, width - forks.length));
-    for (const f of [...picks, ...forks]) {
+    for (const f of planOpenings(open.firsts, width)) {
       if (out.length >= width || (until && clock() > until)) break;
       add([f.m, ...botMoves(f.next, zero, 0, 0, false, prune, ev, hardStop)]);
     }
@@ -708,22 +695,6 @@
       if (worst <= -1e6 || (until && clock() > until)) break;
     }
     return worst;
-  }
-
-  function masterTurn(s, opts, rng) {
-    const me = s.turn.color, foe = other(me);
-    const start = clock();
-    const deadline = start + opts.timeMs, hardStop = start + opts.timeMs * 1.5;
-    const cands = candidateTurns(s, opts.rootWidth, opts.prune, opts.sharp ? evaluateSharp : evaluate, start + opts.timeMs * 0.35, hardStop);
-    if (cands.length === 1) return cands[0];
-    let best = cands[0], bestScore = -Infinity;
-    for (const t of cands) {
-      if (bestScore > -Infinity && clock() > deadline) break;
-      const v = worstCase(s, t, me, foe, opts, deadline, hardStop) + rng() * 1e-3;
-      if (v > bestScore) { bestScore = v; best = t; }
-      if (bestScore >= 1e7) break;
-    }
-    return best;
   }
 
   // ---------- Custom: a turn search the player tunes ----------
@@ -774,24 +745,6 @@
     return best;
   }
 
-  function customTurn(s, settings, rng) {
-    const o = customSettings(settings);
-    const me = s.turn.color;
-    const start = clock();
-    const X = { deadline: start + o.timeMs, hardStop: start + o.timeMs * 1.5, ev: o.sharp ? evaluateSharp : evaluate };
-    const cands = candidateTurns(s, o.width, 0, X.ev, start + o.timeMs * 0.35, X.hardStop);
-    if (cands.length === 1) return cands[0];
-    let best = cands[0], bestScore = -Infinity;
-    for (const t of cands) {
-      if (bestScore > -Infinity && clock() > X.deadline) break;
-      const c = playTurn(s, t);
-      const v = c.winner ? (c.winner === me ? 1e7 : c.winner === 'draw' ? 0 : -1e7) : customValue(c, me, o.depth - 1, o, X);
-      const sc = v + rng() * o.noise;
-      if (sc > bestScore) { bestScore = sc; best = t; }
-    }
-    return best;
-  }
-
   // Difficulty levels. Easy and Normal play greedily; Hard and Expert search each turn;
   // Master searches against the opponent's best replies.
   const LEVELS = {
@@ -802,13 +755,88 @@
     master: { master: true, sharp: true, rootWidth: 12, replies: 3, timeMs: 8000 },
   };
 
+  // ---------- The searching levels, split so plans can be weighed in parallel ----------
+  // `searchRoot` lists the plans worth weighing, each named by its first move (null is the plain
+  // greedy turn), or returns a turn outright when there is nothing to weigh. `searchPlan` finishes
+  // one plan and scores it. Plans don't depend on each other, so the page hands them to several
+  // workers at once; `chooseTurn` weighs them one after another. Either way, the highest score
+  // wins and ties go to the plan listed first.
+
   // `level` is a level name, or an object of custom search settings.
+  function searchSetup(level) {
+    if (level && typeof level === 'object') {
+      const o = customSettings(level);
+      return { kind: 'custom', o, timeMs: o.timeMs, ev: o.sharp ? evaluateSharp : evaluate };
+    }
+    const L = LEVELS[level] || LEVELS.normal;
+    if (L.master) return { kind: 'master', o: L, timeMs: L.timeMs, ev: L.sharp ? evaluateSharp : evaluate };
+    if (L.search) return { kind: 'search', o: L, timeMs: L.timeMs, ev: evaluate };
+    return null;
+  }
+
+  function searchRoot(s, level) {
+    const S = searchSetup(level);
+    if (!S) return null;
+    // Hard and Expert rank every opening without pruning, and also weigh the greedy turn itself,
+    // so searching never does worse than it by the search's own judgment.
+    const open = openingMoves(s, S.kind === 'search' ? 0 : S.o.prune, S.ev);
+    if (open.win) return { turn: [open.win] };
+    if (!open.firsts.length) return { turn: botMoves(s, zero, 0) };
+    const items = S.kind === 'search'
+      ? [null, ...open.firsts.slice(0, S.o.width).map(f => f.m)]
+      : planOpenings(open.firsts, S.kind === 'custom' ? S.o.width : S.o.rootWidth).map(f => f.m);
+    return items.length === 1 && items[0] ? { turn: completeTurn(s, items[0], S) } : { items, timeMs: S.timeMs };
+  }
+
+  // The turn a plan stands for: its first move, then greedy moves on the rest of the boards.
+  function completeTurn(s, first, S, hardStop) {
+    const greedy = t => botMoves(t, zero, 0, 0, false, S.o.prune, S.kind === 'search' ? null : S.ev, hardStop);
+    return first ? [first, ...greedy(applyMove(s, first))] : greedy(s);
+  }
+
+  // Score one plan within `budgetMs` (the search's remaining time). Returns { turn, v }.
+  function searchPlan(s, level, first, budgetMs, rng) {
+    rng = rng || Math.random;
+    const S = searchSetup(level);
+    const me = s.turn.color, foe = other(me);
+    const deadline = clock() + Math.max(0, budgetMs), hardStop = deadline + S.timeMs * 0.5;
+    const turn = completeTurn(s, first, S, hardStop);
+    let v;
+    if (S.kind === 'search') {
+      v = scoreTurn(s, turn, me, foe, S.o.deep, hardStop);
+      if (first) v += moveBias(first) + (rng() - 0.5) * S.o.noise;
+    } else if (S.kind === 'master') {
+      v = worstCase(s, turn, me, foe, S.o, deadline, hardStop) + rng() * 1e-3;
+    } else {
+      const c = playTurn(s, turn);
+      v = c.winner ? (c.winner === me ? 1e7 : c.winner === 'draw' ? 0 : -1e7)
+        : customValue(c, me, S.o.depth - 1, S.o, { deadline, hardStop, ev: S.ev });
+      v += rng() * S.o.noise;
+    }
+    return { turn, v };
+  }
+
+  // A plan scoring this much wins outright, so the search can stop there.
+  const WINNING_PLAN = 1e7;
+
   function chooseTurn(s, level, rng) {
     rng = rng || Math.random;
-    if (level && typeof level === 'object') return customTurn(s, level, rng);
-    const L = LEVELS[level] || LEVELS.normal;
-    if (L.master) return masterTurn(s, L, rng);
-    return L.search ? searchTurn(s, L, rng) : botMoves(s, rng, L.noise, L.blunder, L.shallow);
+    const start = clock();
+    const root = searchRoot(s, level);
+    if (!root) {
+      const L = LEVELS[level] || LEVELS.normal;
+      return botMoves(s, rng, L.noise, L.blunder, L.shallow);
+    }
+    if (root.turn) return root.turn;
+    const end = start + root.timeMs;
+    let best = null;
+    for (const first of root.items) {
+      if (best && clock() > end) break;
+      const r = searchPlan(s, level, first, end - clock(), rng);
+      if (!best || r.v > best.v) best = r;
+      if (best.v >= WINNING_PLAN) break;
+    }
+    return best.turn;
   }
 
   // Frozen so code typed into the browser console can't swap out rules or functions.
@@ -822,6 +850,6 @@
     colorAt, other, turnOf, lastH, tip,
     newGame, clone, timelineIds, board, isTip, present, pending, canMoveOn,
     genMoves, previewMoves, movesForTimeline, hasAnyMove, applyMove, canSubmit, submitTurn,
-    kingThreats, presentFor, score, evaluate, botMoves, chooseTurn, LEVELS, BOT, CUSTOM_DEFAULTS, customSettings,
+    kingThreats, presentFor, score, evaluate, botMoves, chooseTurn, searchRoot, searchPlan, WINNING_PLAN, LEVELS, BOT, CUSTOM_DEFAULTS, customSettings,
   });
 });
